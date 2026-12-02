@@ -36,7 +36,7 @@ func TestManualScreenViewerWindow(t *testing.T) {
 	}
 	owner := &clientApp{cfg: cfg}
 	viewer := &screenViewer{owner: owner, cfg: cfg, inputs: make(chan screenview.InputEvent, 2048)}
-	if err := viewer.createWindow("DeskFerry viewer test", nil); err != nil {
+	if err := viewer.createWindow("DeskFerry viewer test"); err != nil {
 		t.Fatal(err)
 	}
 	viewer.mw.Show()

@@ -1,5 +1,9 @@
 # Release Notes
 
+## 0.15.16 - 2026-12-02
+
+- Keep a maximized Screen Viewer maximized when the main DeskFerry window is minimized and restored. The viewer belonged to the main window, so Windows hid it along with DeskFerry and brought it back as a smaller window. It is now a window of its own with its own taskbar button, unaffected by minimizing, restoring or hiding DeskFerry, and open viewers close when DeskFerry exits.
+
 ## 0.15.15 - 2026-11-27
 
 - Remember a minimized sharing banner. Once the person at the Work PC minimizes it, later sessions open as the compact pill too, until they expand it again; the choice is kept in `C:\ProgramData\DeskFerry\share-banner.json`. The banner still expands when remote control starts, without changing the remembered choice.

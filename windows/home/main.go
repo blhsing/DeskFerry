@@ -896,6 +896,13 @@ func (a *clientApp) run(smokeTest bool) error {
 	}
 	a.mw.Closing().Attach(func(canceled *bool, reason walk.CloseReason) {
 		if a.exiting || smokeTest {
+			// Viewers are independent windows: close them while the message
+			// loop still runs, so their sessions end cleanly.
+			for _, viewer := range a.viewers {
+				if viewer.mw != nil {
+					_ = viewer.mw.Close()
+				}
+			}
 			return
 		}
 		*canceled = true

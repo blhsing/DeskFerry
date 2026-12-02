@@ -222,7 +222,7 @@ func (a *clientApp) openScreenViewer() {
 	}
 	viewer := &screenViewer{owner: a, cfg: cfg, inputs: make(chan screenview.InputEvent, 2048)}
 	title := "DeskFerry " + buildinfo.Version + " Screen Viewer - " + cfg.SelectedDestination
-	if err := viewer.createWindow(title, a.mw); err != nil {
+	if err := viewer.createWindow(title); err != nil {
 		a.showError(err)
 		return
 	}
@@ -242,7 +242,10 @@ func (a *clientApp) openScreenViewer() {
 }
 
 // createWindow builds the viewer window with its dark toolbar strip.
-func (v *screenViewer) createWindow(title string, owner *walk.MainWindow) error {
+// The viewer is an independent top-level window with its own taskbar button.
+// It used to be owned by the main window, so minimizing and restoring
+// DeskFerry hid it and brought it back un-maximized.
+func (v *screenViewer) createWindow(title string) error {
 	toolbarLabel := func(text string) Widget {
 		return Label{Text: text, TextColor: uikit.ColorDarkTextSecondary, Alignment: AlignHNearVCenter}
 	}
@@ -338,9 +341,6 @@ func (v *screenViewer) createWindow(title string, owner *walk.MainWindow) error 
 		return err
 	}
 	uikit.ResizeWindow(v.mw, 1100, 760)
-	if owner != nil {
-		win.SetWindowLongPtr(v.mw.Handle(), win.GWLP_HWNDPARENT, uintptr(owner.Handle()))
-	}
 	canvas := &screenCanvasWidget{CustomWidget: v.canvas, viewer: v}
 	if err := walk.InitWrapperWindow(canvas); err != nil {
 		v.mw.Dispose()
