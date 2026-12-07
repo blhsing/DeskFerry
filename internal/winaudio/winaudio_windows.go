@@ -252,6 +252,7 @@ func openClient(device *comObject, format Format, flags uint32) (*comObject, uin
 type Capture struct {
 	format   Format
 	loopback bool
+	device   string // part of a microphone's name; empty for the default
 }
 
 // NewLoopback captures what the default output plays.
@@ -278,7 +279,12 @@ func (c *Capture) run(ctx context.Context, deliver func(pcm []byte)) error {
 	if c.loopback {
 		flow, flags = eRender, streamFlagsLoopback
 	}
-	device, err := defaultDevice(e, flow)
+	var device *comObject
+	if c.device != "" && !c.loopback {
+		device, _, err = namedDevice(e, flow, c.device)
+	} else {
+		device, err = defaultDevice(e, flow)
+	}
 	if err != nil {
 		return err
 	}
