@@ -1,5 +1,9 @@
 # Release Notes
 
+## 0.15.17 - 2026-12-07
+
+- Fix the Windows Screen Viewer after leaving full screen. Its content kept the full-screen size, so the bottom of the Work PC's picture (its taskbar) and the status line fell below the window, Auto Fit seemed not to fit, and a bare strip showed to the right of Save PNG. The viewer now lays itself out at the window's real size after every full-screen change.
+
 ## 0.15.16 - 2026-12-02
 
 - Keep a maximized Screen Viewer maximized when the main DeskFerry window is minimized and restored. The viewer belonged to the main window, so Windows hid it along with DeskFerry and brought it back as a smaller window. It is now a window of its own with its own taskbar button, unaffected by minimizing, restoring or hiding DeskFerry, and open viewers close when DeskFerry exits.

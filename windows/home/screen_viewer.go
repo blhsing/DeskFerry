@@ -1640,6 +1640,20 @@ func screenViewerStartupBounds(frameWidth, frameHeight int, window, viewport, wo
 
 func (v *screenViewer) toggleFullscreen() {
 	_ = v.mw.SetFullscreen(!v.mw.Fullscreen())
+	v.relayoutAtWindowSize()
+}
+
+// relayoutAtWindowSize makes walk lay the window out at its actual size.
+// walk only takes a new layout size from a window-position change that
+// reports a size, and leaving full screen back into a maximized window sends
+// none, so the content stayed at full-screen size: the bottom of the picture
+// and the status line fell below the window, and a strip showed at the right.
+func (v *screenViewer) relayoutAtWindowSize() {
+	// SetBoundsPixels records the size as walk's layout size; moving the
+	// window to where it already is leaves it maximized.
+	_ = v.mw.SetBoundsPixels(v.mw.BoundsPixels())
+	v.mw.RequestLayout()
+	v.layoutScreen()
 }
 
 func (v *screenViewer) savePNG() {
