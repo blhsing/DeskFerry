@@ -32,6 +32,15 @@ const (
 	pageFrameEnd    = 0x03
 	maxPageUnacked  = 3
 	pageSendBacklog = 4096
+
+	// pageAudio carries ADTS AAC frames of the Work PC's sound to the page.
+	pageAudio = 0x04
+	// pageMic carries the page's microphone to the agent as 16-bit
+	// little-endian mono PCM at screenview.MicRate.
+	pageMic = 0x05
+	// pageAudioBacklog leaves room in the send queue for frames: sound is
+	// dropped, never queued behind a page that has fallen behind.
+	pageAudioBacklog = pageSendBacklog / 2
 )
 
 type pageMessage struct {
@@ -62,6 +71,10 @@ type macScreenSocket struct {
 	lastBytes uint64
 	lastStats time.Time
 	stats     map[string]float64
+	// soundOff says the page turned the Work PC's sound off; micOn says the
+	// Work PC accepted this page's microphone for the current control.
+	soundOff bool
+	micOn    bool
 }
 
 func (c *macUIController) serveScreenSocket(w http.ResponseWriter, r *http.Request) {
@@ -87,9 +100,13 @@ func (c *macUIController) serveScreenSocket(w http.ResponseWriter, r *http.Reque
 	go socket.statsLoop(ctx)
 	socket.pushState()
 	for {
-		_, data, err := ws.Read(ctx)
+		kind, data, err := ws.Read(ctx)
 		if err != nil {
 			break
+		}
+		if kind == websocket.MessageBinary {
+			socket.handleBinary(data)
+			continue
 		}
 		var message struct {
 			Type   string                  `json:"type"`
@@ -217,7 +234,13 @@ func (s *macScreenSocket) pushState() {
 		state["control_active"] = status.ControlActive
 		state["width"], state["height"] = status.Width, status.Height
 		state["desktop"], state["locked"], state["foreground_title"] = status.Desktop, status.Locked, status.ForegroundTitle
+		state["audio"] = !client.Legacy() && client.HasCapability(screenview.CapabilityAudio)
+		state["mic"] = !client.Legacy() && client.HasCapability(screenview.CapabilityMic)
 	}
+	s.mu.Lock()
+	state["sound"] = !s.soundOff
+	state["mic_active"] = client != nil && s.client == client && s.micOn
+	s.mu.Unlock()
 	s.queueJSON(state)
 }
 
@@ -230,6 +253,12 @@ func (s *macScreenSocket) setPhase(phase, status string) {
 
 func (s *macScreenSocket) fail(err error) {
 	s.queueJSON(map[string]string{"type": "error", "error": err.Error()})
+}
+
+// failFor reports a failed page command and names it ("sound" or "mic"), so
+// the page can tell which toggle the error belongs to.
+func (s *macScreenSocket) failFor(command string, err error) {
+	s.queueJSON(map[string]string{"type": "error", "error": err.Error(), "for": command})
 }
 
 func (s *macScreenSocket) currentClient() *screenview.LiveClient {
@@ -276,6 +305,10 @@ func (s *macScreenSocket) handle(ctx context.Context, kind string, seq uint64, e
 			if err := client.SetControl(callCtx, enable, false); err != nil {
 				s.fail(err)
 			}
+			if !enable {
+				// The Work PC ends the microphone together with control.
+				s.setMicOn(client, false)
+			}
 			s.pushState()
 		}()
 	case "input":
@@ -298,6 +331,10 @@ func (s *macScreenSocket) handle(ctx context.Context, kind string, seq uint64, e
 		})
 	case "clipboard_set":
 		call(screenview.Command{Cmd: "clipboard_set", Text: text}, nil)
+	case "sound":
+		s.setSound(ctx, client, enable)
+	case "mic":
+		s.setMic(ctx, client, enable)
 	}
 }
 
@@ -383,8 +420,9 @@ func (s *macScreenSocket) runSession(ctx context.Context, cfg config, reconnecti
 		Client:           "viewer",
 		Name:             hostname,
 		OnEncoded:        s.forward,
-		OnStatus:         func(screenview.Status) { s.pushState() },
+		OnStatus:         s.onStatus,
 		OnCursor:         s.forwardCursor,
+		OnAudio:          s.forwardAudio,
 	})
 	if err != nil {
 		_ = conn.Close()
@@ -401,8 +439,18 @@ func (s *macScreenSocket) runSession(ctx context.Context, cfg config, reconnecti
 	}
 	s.client = client
 	s.needKey = true
+	s.micOn = false
+	soundOff := s.soundOff
 	s.mu.Unlock()
 	s.controller.setScreenClient(client)
+	if soundOff && !client.Legacy() && client.HasCapability(screenview.CapabilityAudio) {
+		// The Work PC starts its sound with every session; this page has it off.
+		go func() {
+			callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			_ = client.SetAudio(callCtx, false)
+		}()
+	}
 	switch {
 	case client.Legacy():
 		s.setPhase("legacy", "Read-only: the Work PC runs an older DeskFerry")
@@ -423,6 +471,7 @@ func (s *macScreenSocket) runSession(ctx context.Context, cfg config, reconnecti
 		s.mu.Lock()
 		if s.client == client {
 			s.client = nil
+			s.micOn = false
 		}
 		s.mu.Unlock()
 		s.controller.setScreenClient(nil)
@@ -437,6 +486,7 @@ func (s *macScreenSocket) stop(phase, status string) {
 	s.mu.Lock()
 	cancel, client := s.cancel, s.client
 	s.cancel, s.client = nil, nil
+	s.micOn = false
 	s.mu.Unlock()
 	if cancel != nil {
 		cancel()

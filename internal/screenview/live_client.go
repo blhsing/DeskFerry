@@ -59,6 +59,10 @@ type LiveClientOptions struct {
 	// is drawn. Legacy frames arrive as PNG rects. Rect data must not be
 	// modified.
 	OnEncoded func(EncodedEvent)
+	// OnAudio receives the Work PC's sound as ADTS AAC frames; with it the
+	// client asks for audio. It runs on the session's reader, so it must not
+	// block.
+	OnAudio func(adts []byte)
 }
 
 // Encoded event kinds.
@@ -148,6 +152,9 @@ func StartLive(ctx context.Context, rw io.ReadWriteCloser, opts LiveClientOption
 		request.Features = []string{FeatureScaledJPEG}
 		if opts.VideoDecoder != nil || opts.PassthroughVideo {
 			request.Features = append(request.Features, FeatureH264)
+		}
+		if opts.OnAudio != nil {
+			request.Features = append(request.Features, FeatureAudio)
 		}
 		request.MinFPS = opts.MinFPS
 		if request.IntervalMS < MinIntervalMS {
@@ -345,6 +352,42 @@ func (c *LiveClient) SetMinFPS(ctx context.Context, fps int) error {
 	return err
 }
 
+// HasCapability reports whether the Work PC offers capability (such as
+// CapabilityAudio or CapabilityMic).
+func (c *LiveClient) HasCapability(capability string) bool {
+	return hasFeature(c.hello.Capabilities, capability)
+}
+
+// SetAudio starts or stops the Work PC's sound.
+func (c *LiveClient) SetAudio(ctx context.Context, enable bool) error {
+	_, err := c.Call(ctx, Command{Cmd: "audio", Enable: enable})
+	return err
+}
+
+// SetMic starts or stops sending this PC's microphone; the Work PC accepts
+// it only while control is active and stops it when control ends.
+func (c *LiveClient) SetMic(ctx context.Context, enable bool) error {
+	_, err := c.Call(ctx, Command{Cmd: "mic", Enable: enable})
+	return err
+}
+
+// SendMic sends microphone audio: 16-bit little-endian mono PCM at MicRate.
+// It does not wait; audio queued behind a slow link is dropped by the Work
+// PC's jitter buffer rather than delayed.
+func (c *LiveClient) SendMic(pcm []byte) error {
+	if c.legacy || c.outbox == nil {
+		return commandError("unsupported", "read-only legacy screen stream")
+	}
+	for len(pcm) > 0 {
+		chunk := pcm[:min(len(pcm), maxMicRecord)]
+		pcm = pcm[len(chunk):]
+		if !c.outbox.send(recMic, chunk) {
+			return c.outbox.err
+		}
+	}
+	return nil
+}
+
 // SetControl turns control on or off for this session.
 func (c *LiveClient) SetControl(ctx context.Context, enable, yieldToHuman bool) error {
 	_, err := c.Call(ctx, Command{Cmd: "control", Enable: enable, YieldToHuman: yieldToHuman})
@@ -462,6 +505,10 @@ func (c *LiveClient) liveLoop() {
 			}
 			if c.opts.OnFrame != nil {
 				c.opts.OnFrame(current)
+			}
+		case recAudio:
+			if c.opts.OnAudio != nil {
+				c.opts.OnAudio(payload)
 			}
 		case recCursor:
 			record, err := decodeCursor(payload)

@@ -39,6 +39,10 @@ final class LiveScreenProtocol {
     static final byte REC_RECTS = 0x11;
     static final byte REC_FRAME_END = 0x12;
     static final byte REC_CURSOR = 0x13;
+    /** Work to client: one or more ADTS AAC-LC frames of the Work PC's sound. */
+    static final byte REC_AUDIO = 0x14;
+    /** Client to Work: 16-bit little-endian mono PCM at 16 kHz for the remote microphone. */
+    static final byte REC_MIC = 0x15;
     static final byte REC_JSON = 0x20;
     static final byte REC_PING = 0x7E;
     static final byte REC_PONG = 0x7F;
@@ -52,6 +56,11 @@ final class LiveScreenProtocol {
     /** One access unit of an H.264 stream: a flags byte, then Annex B NAL units. */
     static final int ENC_H264 = 4;
     static final String FEATURE_H264 = "h264";
+    /** Request feature: the client plays audio records. */
+    static final String FEATURE_AUDIO = "audio";
+    /** Hello capabilities: the Work PC streams its sound, or has a virtual microphone. */
+    static final String CAPABILITY_AUDIO = "audio";
+    static final String CAPABILITY_MIC = "mic";
     /** Flag of an encoding-4 rect's first data byte: a new H.264 stream starts with this unit. */
     static final int VIDEO_STREAM_START = 1;
 

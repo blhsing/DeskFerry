@@ -4,12 +4,15 @@ package workconfigurator
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,6 +32,7 @@ import (
 	"deskferry/internal/buildinfo"
 	"deskferry/internal/tunnel"
 	"deskferry/internal/uiproxy"
+	"deskferry/internal/vbcable"
 	"deskferry/internal/winsecret"
 	"deskferry/internal/winservice"
 	"deskferry/windows/shortcut"
@@ -57,6 +61,7 @@ type app struct {
 	clearPassword   *walk.CheckBox
 	screenView      *walk.CheckBox
 	screenControl   *walk.CheckBox
+	remoteMic       *walk.CheckBox
 	winrmEnabled    *walk.CheckBox
 	smbEnabled      *walk.CheckBox
 	winrmAddr       *walk.LineEdit
@@ -94,6 +99,9 @@ type actionOptions struct {
 	SMBAlias          string
 	ScreenView        bool
 	ScreenControl     bool
+	// RemoteMic installs VB-CABLE so a viewer in control can be this PC's
+	// microphone; turning it off removes a copy DeskFerry installed.
+	RemoteMic bool
 	// TCPForwards lists "forwardPort=host:port" targets separated by
 	// semicolons that Home apps may reach through this PC.
 	TCPForwards string
@@ -174,7 +182,9 @@ func (a *app) run(smokeTest bool) error {
 					uikit.FieldLabel("Screen viewing"),
 					CheckBox{AssignTo: &a.screenView, Text: "Allow authenticated live screen viewing", Checked: installedOpts.ScreenView, OnCheckedChanged: a.updateCapabilityControls},
 					Label{},
-					CheckBox{AssignTo: &a.screenControl, Text: "Allow remote control: viewers and AI agents may use the mouse and keyboard (a banner shows on this PC)", Checked: installedOpts.ScreenControl},
+					CheckBox{AssignTo: &a.screenControl, Text: "Allow remote control: viewers and AI agents may use the mouse and keyboard (a banner shows on this PC)", Checked: installedOpts.ScreenControl, OnCheckedChanged: a.updateCapabilityControls},
+					Label{},
+					CheckBox{AssignTo: &a.remoteMic, Text: "Remote microphone: install VB-CABLE so a viewer in control can speak through this PC's \"CABLE Output\" microphone. " + vbcable.Attribution, Checked: vbcable.Installed()},
 					CheckBox{AssignTo: &a.winrmEnabled, Text: "WinRM", Checked: installedOpts.WinRMAddr != "", OnCheckedChanged: a.updateCapabilityControls, MinSize: Size{Width: uikit.LabelColumnWidth}},
 					LineEdit{AssignTo: &a.winrmAddr, Text: firstNonEmpty(installedOpts.WinRMAddr, "127.0.0.1:5985"), CueBanner: "local Windows WinRM listener"},
 					CheckBox{AssignTo: &a.smbEnabled, Text: "SMB", Checked: installedOpts.SMBAddr != "", OnCheckedChanged: a.updateCapabilityControls, MinSize: Size{Width: uikit.LabelColumnWidth}},
@@ -365,6 +375,9 @@ func (a *app) updateCapabilityControls() {
 	}
 	if a.smbAlias != nil {
 		a.smbAlias.SetEnabled(smbEnabled)
+	}
+	if a.remoteMic != nil && a.screenControl != nil && a.screenView != nil {
+		a.remoteMic.SetEnabled(a.screenView.Checked() && a.screenControl.Checked())
 	}
 	if a.screenControl != nil && a.screenView != nil {
 		a.screenControl.SetEnabled(a.screenView.Checked())
@@ -604,6 +617,7 @@ func (a *app) options() actionOptions {
 		SMBAlias:          strings.TrimSpace(a.smbAlias.Text()),
 		ScreenView:        a.screenView.Checked(),
 		ScreenControl:     a.screenView.Checked() && a.screenControl.Checked(),
+		RemoteMic:         a.screenView.Checked() && a.screenControl.Checked() && a.remoteMic != nil && a.remoteMic.Checked(),
 		TCPForwards:       tunnel.FormatTCPForwards(a.forwards),
 	}
 }
@@ -755,6 +769,7 @@ func runElevatedAction(args []string) {
 	smbAlias := fs.String("smb-alias", defaultSMBAlias, "SMB server alias")
 	screenView := fs.Bool("screen-view", false, "allow authenticated screen viewing")
 	screenControl := fs.Bool("screen-control", false, "allow remote mouse and keyboard control in live screen sessions")
+	remoteMic := fs.Bool("remote-mic", false, "install VB-CABLE for a remote microphone")
 	tcpForwards := fs.String("tcp-forward", "", "TCP forwards")
 	noDialog := fs.Bool("no-dialog", false, "write the result to the console instead of displaying a dialog")
 	if err := fs.Parse(args); err != nil {
@@ -773,6 +788,7 @@ func runElevatedAction(args []string) {
 		SMBAlias:          *smbAlias,
 		ScreenView:        *screenView,
 		ScreenControl:     *screenView && *screenControl,
+		RemoteMic:         *screenView && *screenControl && *remoteMic,
 		TCPForwards:       *tcpForwards,
 	})
 	if err != nil {
@@ -994,7 +1010,11 @@ func printCLIUsage(output io.Writer) {
 func performAction(action string, opts actionOptions) (string, error) {
 	switch action {
 	case "install":
-		return installOrUpdate(opts)
+		message, err := installOrUpdate(opts)
+		if err != nil {
+			return message, err
+		}
+		return message + applyRemoteMic(opts), nil
 	case "start":
 		return startService()
 	case "stop":
@@ -1415,6 +1435,9 @@ func relaunchElevatedAction(action string, opts actionOptions, noDialog bool) er
 		args = append(args, "-screen-view")
 		if opts.ScreenControl {
 			args = append(args, "-screen-control")
+			if opts.RemoteMic {
+				args = append(args, "-remote-mic")
+			}
 		}
 	}
 	if opts.TCPForwards != "" {
@@ -1733,4 +1756,35 @@ func serviceChipText(state uint32) string {
 	default:
 		return "Unknown"
 	}
+}
+
+// applyRemoteMic installs VB-CABLE when the remote microphone is wanted, and
+// removes a copy DeskFerry installed when it is not. It returns a note for
+// the result message; failures are reported there too, since the service
+// itself is already installed.
+func applyRemoteMic(opts actionOptions) string {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	tunnel.ConfigureHTTPTransport(transport, opts.Proxy)
+	client := &http.Client{Transport: transport, Timeout: 2 * time.Minute}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	const gap = "\r\n\r\n"
+	switch {
+	case opts.RemoteMic && !vbcable.Installed():
+		restart, err := vbcable.Install(ctx, client, log.Printf)
+		if err != nil {
+			return gap + "The remote microphone was not set up: " + err.Error()
+		}
+		note := gap + "Installed VB-CABLE for the remote microphone. " + vbcable.Attribution
+		if restart {
+			note += " Restart this PC to finish installing it."
+		}
+		return note
+	case !opts.RemoteMic && vbcable.InstalledByDeskFerry():
+		if err := vbcable.Uninstall(ctx, client); err != nil {
+			return gap + "VB-CABLE was not removed: " + err.Error()
+		}
+		return gap + "Removed VB-CABLE. Restart this PC to finish removing it."
+	}
+	return ""
 }

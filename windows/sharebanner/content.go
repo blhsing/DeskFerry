@@ -67,6 +67,9 @@ func describe(state screenview.SessionState) content {
 	}
 
 	switch {
+	case result.control && state.MicActive:
+		result.title = who + " can use your mouse, keyboard and microphone"
+		result.caption = captionShared + " · Remote control is on · Your microphone input comes from them"
 	case result.control:
 		result.title = who + " can use your mouse and keyboard"
 		result.caption = captionShared + " · Remote control is on"

@@ -152,3 +152,10 @@ func TestMix(t *testing.T) {
 		t.Fatalf("mix 0.5 = %#x", got)
 	}
 }
+
+func TestDescribeSaysWhenTheMicrophoneIsRemote(t *testing.T) {
+	c := describe(screenview.SessionState{ClientName: "HOME", ClientKind: "viewer", ControlActive: true, MicActive: true, Live: true})
+	if !strings.Contains(c.title, "microphone") || !strings.Contains(c.caption, "microphone") {
+		t.Fatalf("title %q / caption %q do not mention the microphone", c.title, c.caption)
+	}
+}

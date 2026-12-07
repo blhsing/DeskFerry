@@ -1,5 +1,12 @@
 # Release Notes
 
+## 0.16.0 - 2026-12-07
+
+- Stream the Work PC's sound to the screen viewers. The Work PC captures what it plays (WASAPI loopback of the default output), encodes it as AAC-LC at 48 kHz stereo, and sends it inside the encrypted live session (record `0x14`, feature `audio`). The Windows viewer plays it on the default output and has a Sound on/off button; the macOS Home page and the Android Home app have the same control. Sound is on by default and costs about 128 kbit/s.
+- Let a viewer in control speak through the Work PC's microphone. With control on, the viewer's Mic button sends its microphone (16 kHz mono PCM, record `0x15`) to the Work PC, which plays it into VB-CABLE's "CABLE Input", so apps on the Work PC hear it from the "CABLE Output" microphone. The microphone is accepted only while control is active and stops with control, including the banner's Stop control; the sharing banner says the microphone is in use.
+- Add a Remote microphone option to Work Services. It downloads the official VB-CABLE driver pack from VB-Audio, checks it against a pinned SHA-256, installs it silently, and keeps the PC's default speaker and microphone; clearing the option removes a copy DeskFerry installed. VB-CABLE is donationware by VB-Audio (www.vb-cable.com); companies need a licence per PC.
+- Includes the 0.15.17 fix for the Windows viewer's layout after leaving full screen.
+
 ## 0.15.17 - 2026-12-07
 
 - Fix the Windows Screen Viewer after leaving full screen. Its content kept the full-screen size, so the bottom of the Work PC's picture (its taskbar) and the status line fell below the window, Auto Fit seemed not to fit, and a bare strip showed to the right of Save PNG. The viewer now lays itself out at the window's real size after every full-screen change.

@@ -115,6 +115,10 @@ type transform struct {
 	needInput       int
 	providesSamples bool
 	outputSize      int
+	// outputFloor is the smallest output buffer offered to a transform that
+	// does not allocate its own: video encoders may report 0 and need room
+	// for a whole picture, audio needs far less.
+	outputFloor int
 }
 
 func newTransform(mft *comObject) *transform {
@@ -227,7 +231,11 @@ func (t *transform) feed(sample *comObject, collect func() error) error {
 func (t *transform) processOutput() (*comObject, error) {
 	buffer := outputDataBuffer{}
 	if !t.providesSamples {
-		sample, err := emptySample(max(t.outputSize, 1<<20))
+		floor := t.outputFloor
+		if floor == 0 {
+			floor = 1 << 20
+		}
+		sample, err := emptySample(max(t.outputSize, floor))
 		if err != nil {
 			return nil, err
 		}

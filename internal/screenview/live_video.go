@@ -60,10 +60,16 @@ func safeEncode(encoder VideoEncoder, src *image.RGBA, rect image.Rectangle, key
 	return encoder.Encode(src, rect, keyframe)
 }
 
-func liveCapabilities(video bool) []string {
+func liveCapabilities(video, audio, mic bool) []string {
 	capabilities := []string{"control", "clipboard", "ui", "sas", "settle", "cursor"}
 	if video {
 		capabilities = append(capabilities, FeatureH264)
+	}
+	if audio {
+		capabilities = append(capabilities, CapabilityAudio)
+	}
+	if mic {
+		capabilities = append(capabilities, CapabilityMic)
 	}
 	return capabilities
 }

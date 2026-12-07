@@ -133,6 +133,9 @@ public class ScreenViewerActivity extends Activity {
     static final int VK_F1 = 0x70;
 
     private static final int REQUEST_WRITE_IMAGES = 2001;
+    private static final int REQUEST_RECORD_AUDIO = 2002;
+    /** How long an audio or microphone notice stays on the status line. */
+    private static final long AUDIO_NOTICE_MS = 8000;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Map<Long, ReplyHandler> pendingReplies = new ConcurrentHashMap<>();
     private final AtomicLong nextCommandId = new AtomicLong();
@@ -156,6 +159,8 @@ public class ScreenViewerActivity extends Activity {
     private ImageButton keyboardButton;
     private ImageButton cadButton;
     private ImageButton clipboardButton;
+    private ImageButton soundButton;
+    private ImageButton micButton;
     private android.widget.Button minFpsButton;
     /** Frame rate below which the Work PC compresses changing areas; 0 asks for lossless only. */
     private int minFps = 30;
@@ -197,6 +202,22 @@ public class ScreenViewerActivity extends Activity {
     private boolean stickyAlt;
     private boolean stickyWin;
     private String finalError;
+    // Audio state, main thread only.
+    /** The user's Sound toggle; on by default. */
+    private boolean soundOn = true;
+    /** The live session plays audio: this viewer asked for it and the Work PC streams sound. */
+    private boolean audioCapable;
+    /** The Work PC has a virtual microphone. */
+    private boolean micCapable;
+    /** The Work PC accepted the microphone and this device is capturing. */
+    private boolean micActive;
+    /** A mic request awaits the Work PC's reply. */
+    private boolean micPending;
+    /** Bumped whenever the microphone stops, so a late reply cannot start it again. */
+    private int micRequest;
+    private MicCapture micCapture;
+    private String audioNotice;
+    private long audioNoticeUntil;
     private final HashMap<Long, Bitmap> cursorShapes = new HashMap<>();
     // Statistics, main thread only.
     private long statWindowStart;
@@ -269,6 +290,11 @@ public class ScreenViewerActivity extends Activity {
             value.videoDroppedWhileSuspended = false;
             value.requestKeyframe();
         }
+        // Sound pauses while the viewer is out of sight; bring it back.
+        if (value != null && value.live && audioCapable && soundOn) {
+            value.startAudio();
+            sendAudioCommand(true);
+        }
     }
 
     @Override
@@ -276,6 +302,14 @@ public class ScreenViewerActivity extends Activity {
         releaseAllInput();
         // The session thread releases its H.264 codec and skips video until the activity returns.
         videoSuspended = true;
+        // Nobody is looking: stop the microphone, release the audio output and ask the Work PC
+        // to stop sending sound until the viewer returns.
+        stopMic(true);
+        Session value = session;
+        if (value != null && value.live && audioCapable && soundOn) {
+            sendAudioCommand(false);
+            value.stopAudio();
+        }
         super.onStop();
     }
 
@@ -341,12 +375,25 @@ public class ScreenViewerActivity extends Activity {
         clipboardButton = ui.iconButton(R.drawable.ic_df_clipboard, "Clipboard", true);
         clipboardButton.setOnClickListener(this::showClipboardMenu);
         controls.addView(clipboardButton, ui.fixed(44, 44, 6));
+        soundButton = ui.iconButton(R.drawable.ic_df_sound, "Sound", true);
+        soundButton.setOnClickListener(v -> toggleSound());
+        controls.addView(soundButton, ui.fixed(44, 44, 6));
+        micButton = ui.iconButton(R.drawable.ic_df_mic_off, "Microphone", true);
+        micButton.setOnClickListener(v -> toggleMic());
+        controls.addView(micButton, ui.fixed(44, 44, 6));
         minFps = loadMinFps();
         minFpsButton = ui.quietButton(minFpsLabel(minFps), 0);
         minFpsButton.setContentDescription("Minimum frames per second");
         minFpsButton.setOnClickListener(v -> showMinFpsChooser());
         controls.addView(minFpsButton, ui.fixed(-1, 44, 6));
-        bar.addView(controls, ui.matchWrap(8));
+        // On narrow phones the row scrolls instead of squeezing the buttons; when it fits, the
+        // live button takes the spare width.
+        HorizontalScrollView controlsScroll = new HorizontalScrollView(this);
+        controlsScroll.setHorizontalScrollBarEnabled(false);
+        controlsScroll.setFillViewport(true);
+        controlsScroll.addView(controls, new HorizontalScrollView.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        bar.addView(controlsScroll, ui.matchWrap(8));
 
         LinearLayout zoomControls = ui.horizontal();
         zoomPreset = ui.spinner();
@@ -492,6 +539,51 @@ public class ScreenViewerActivity extends Activity {
             keyboardButton.setBackground(ui.shape(ui.surface, ui.borderStrong, 8));
             keyboardButton.setImageTintList(ColorStateList.valueOf(ui.textSecondary));
         }
+        boolean canSound = phase == Phase.LIVE && audioCapable;
+        boolean soundPlaying = canSound && soundOn;
+        soundButton.setImageResource(soundPlaying ? R.drawable.ic_df_sound : R.drawable.ic_df_sound_off);
+        styleIconToggle(soundButton, soundPlaying, canSound);
+        String soundLabel = soundOn ? "Turn sound off" : "Turn sound on";
+        describeButton(soundButton, canSound ? soundLabel : soundLabel + " (" + soundUnavailableReason() + ")");
+        boolean canMic = phase == Phase.LIVE && controlActive && micCapable;
+        boolean micOn = micActive || micPending;
+        micButton.setImageResource(micOn ? R.drawable.ic_df_mic : R.drawable.ic_df_mic_off);
+        styleIconToggle(micButton, micOn, canMic || micOn);
+        String micLabel = micOn ? "Stop microphone" : "Send microphone";
+        describeButton(micButton, canMic || micOn ? micLabel : micLabel + " (" + micUnavailableReason() + ")");
+    }
+
+    /** An outlined icon toggle: tinted when on, dimmed when unavailable. */
+    private void styleIconToggle(ImageButton button, boolean on, boolean available) {
+        if (on) {
+            button.setBackground(ui.shape(ui.primarySoft, ui.primary, 8));
+            button.setImageTintList(ColorStateList.valueOf(ui.primary));
+        } else {
+            button.setBackground(ui.shape(ui.surface, ui.borderStrong, 8));
+            button.setImageTintList(ColorStateList.valueOf(ui.textSecondary));
+        }
+        button.setAlpha(available ? 1f : 0.45f);
+    }
+
+    private void describeButton(ImageButton button, String description) {
+        button.setContentDescription(description);
+        if (Build.VERSION.SDK_INT >= 26) button.setTooltipText(description);
+    }
+
+    private String soundUnavailableReason() {
+        if (phase != Phase.LIVE) return phase == Phase.LEGACY ? controlUnavailableReason() : "start the live view first";
+        if (!AacAudioPlayer.available()) return "this device has no AAC audio decoder";
+        return "the Work PC does not stream its sound; upgrade DeskFerry on it";
+    }
+
+    private String micUnavailableReason() {
+        if (phase != Phase.LIVE) return phase == Phase.LEGACY ? controlUnavailableReason() : "start the live view first";
+        if (!micCapable) {
+            return controlAllowed
+                    ? "the Work PC has no remote microphone; install VB-CABLE in DeskFerry Work Services"
+                    : "remote control is turned off in the Work PC's DeskFerry settings";
+        }
+        return "take control first";
     }
 
     private String controlUnavailableReason() {
@@ -700,9 +792,13 @@ public class ScreenViewerActivity extends Activity {
 
     /** Main thread: forgets the current session and its control state. */
     private void endSession() {
+        stopMic(false);
         Session value = session;
         session = null;
         if (value != null) value.cancel();
+        audioCapable = false;
+        micCapable = false;
+        audioNotice = null;
         pendingReplies.clear();
         mainHandler.removeCallbacks(pingTask);
         mainHandler.removeCallbacks(statsTask);
@@ -865,6 +961,11 @@ public class ScreenViewerActivity extends Activity {
         private final Object keyframeLock = new Object();
         private long lastKeyframeRequest = -KEYFRAME_REQUEST_INTERVAL_MS;
         volatile boolean videoDroppedWhileSuspended;
+        /** This session asked the Work PC for audio records. */
+        volatile boolean audioRequested;
+        /** Plays the audio records; null while the sound is off or the viewer is stopped. */
+        private volatile AacAudioPlayer audio;
+        private final Object audioLock = new Object();
 
         Session(int run, ResumableRelayStream stream, String key) {
             this.run = run;
@@ -882,7 +983,39 @@ public class ScreenViewerActivity extends Activity {
             cancelled = true;
             pipe.close(new EOFException("screen session closed"));
             frameSlots.release(MAX_PENDING_FRAMES);
+            stopAudio();
         }
+
+        /** Starts playing the audio records unless the session has ended. Any thread. */
+        void startAudio() {
+            synchronized (audioLock) {
+                if (cancelled || audio != null) return;
+                audio = new AacAudioPlayer();
+            }
+        }
+
+        /** Stops and releases audio playback. Any thread. */
+        void stopAudio() {
+            AacAudioPlayer value;
+            synchronized (audioLock) {
+                value = audio;
+                audio = null;
+            }
+            if (value != null) value.close();
+        }
+
+        /** Sends microphone PCM; dropped when the link cannot take it. Any thread. */
+        void sendMic(byte[] pcm) {
+            if (!live || cancelled) return;
+            try {
+                sendRecord(LiveScreenProtocol.REC_MIC, pcm);
+            } catch (IOException ex) {
+                if (!micDropLogged) Log.w(LOG_TAG, "screen microphone audio dropped: " + ex.getMessage());
+                micDropLogged = true;
+            }
+        }
+
+        private volatile boolean micDropLogged;
 
         boolean current() {
             return !cancelled && session == this && run == generation;
@@ -910,6 +1043,10 @@ public class ScreenViewerActivity extends Activity {
                 handshake = new LiveScreenProtocol.ClientHandshake(psk);
                 JSONArray features = new JSONArray().put(LiveScreenProtocol.FEATURE_SCALED_JPEG);
                 if (H264StreamDecoder.available()) features.put(LiveScreenProtocol.FEATURE_H264);
+                // Always ask when this device can play it, so the Sound toggle can turn it on
+                // later; a viewer whose sound is off turns it off right after the hello.
+                audioRequested = AacAudioPlayer.available();
+                if (audioRequested) features.put(LiveScreenProtocol.FEATURE_AUDIO);
                 request.put("protocol", LiveScreenProtocol.PROTOCOL)
                         .put("client", "viewer")
                         .put("name", deviceName)
@@ -936,7 +1073,10 @@ public class ScreenViewerActivity extends Activity {
                 int height = hello.optInt("height");
                 boolean allowed = hello.optBoolean("control_allowed");
                 String version = hello.optString("version");
-                mainHandler.post(() -> onLiveStarted(this, width, height, allowed, version));
+                JSONArray capabilities = hello.optJSONArray("capabilities");
+                boolean sound = audioRequested && hasCapability(capabilities, LiveScreenProtocol.CAPABILITY_AUDIO);
+                boolean mic = hasCapability(capabilities, LiveScreenProtocol.CAPABILITY_MIC);
+                mainHandler.post(() -> onLiveStarted(this, width, height, allowed, version, sound, mic));
                 liveLoop(in, receive);
             } else if ("error".equals(type)) {
                 throw new HelloError(first.optString("error", "screen session failed"));
@@ -1050,6 +1190,12 @@ public class ScreenViewerActivity extends Activity {
                             mainHandler.post(() -> onMessage(this, message));
                             break;
                         }
+                        case LiveScreenProtocol.REC_AUDIO: {
+                            // Only queued here; the player decodes on its own thread.
+                            AacAudioPlayer player = audio;
+                            if (player != null) player.offer(plain, 1, length);
+                            break;
+                        }
                         case LiveScreenProtocol.REC_PING:
                             sendRecord(LiveScreenProtocol.REC_PONG, java.util.Arrays.copyOfRange(plain, 1, plain.length));
                             break;
@@ -1060,6 +1206,7 @@ public class ScreenViewerActivity extends Activity {
             } finally {
                 if (batch != null) batch.recycle();
                 video.close();
+                stopAudio();
             }
         }
 
@@ -1284,20 +1431,39 @@ public class ScreenViewerActivity extends Activity {
         recoverScreenSession(failed.run, failed.stream, "Screen stream ended", error);
     }
 
-    private void onLiveStarted(Session started, int width, int height, boolean allowed, String version) {
+    private void onLiveStarted(Session started, int width, int height, boolean allowed, String version,
+                               boolean sound, boolean mic) {
         if (!started.current()) return;
         phase = Phase.LIVE;
         controlAllowed = allowed;
         controlActive = false;
         locked = false;
         recoveryAttempts = 0;
+        audioCapable = sound;
+        micCapable = mic;
+        if (audioCapable) {
+            // The Work PC starts sending its sound right away.
+            if (soundOn && !videoSuspended) {
+                started.startAudio();
+            } else {
+                sendAudioCommand(false);
+            }
+        }
         startStats();
         mainHandler.removeCallbacks(pingTask);
         mainHandler.postDelayed(pingTask, PING_INTERVAL_MS);
         updateControls();
         refreshStatusLine();
         Log.i(LOG_TAG, "live screen session through " + started.relay + " size=" + width + "x" + height
-                + " control_allowed=" + allowed + " work_version=" + version);
+                + " control_allowed=" + allowed + " work_version=" + version + " audio=" + sound + " mic=" + mic);
+    }
+
+    static boolean hasCapability(JSONArray capabilities, String name) {
+        if (capabilities == null) return false;
+        for (int i = 0; i < capabilities.length(); i++) {
+            if (name.equals(capabilities.optString(i))) return true;
+        }
+        return false;
     }
 
     private void onLegacyStarted(Session started) {
@@ -1419,6 +1585,8 @@ public class ScreenViewerActivity extends Activity {
             controlAllowed = message.optBoolean("control_allowed", controlAllowed);
             boolean active = message.optBoolean("control_active", controlActive);
             if (controlActive && !active && keyboardMode) setKeyboardMode(false);
+            // The Work PC ends the microphone with control.
+            if (!active) stopMic(false);
             controlActive = active;
             locked = message.optBoolean("locked", false);
             desktop = message.optString("desktop", "");
@@ -1440,6 +1608,7 @@ public class ScreenViewerActivity extends Activity {
             text.append("Live · ").append(rates);
             if (!size.isEmpty()) text.append(" · ").append(size);
             if (controlActive) text.append(" · You are in control");
+            if (micActive) text.append(" · Microphone on");
             if (viewers > 1) text.append(" · ").append(viewers).append(" viewers");
             if (locked) {
                 text.append(" · Work PC is locked");
@@ -1461,7 +1630,26 @@ public class ScreenViewerActivity extends Activity {
             tone = Ui.Tone.INFO;
             chip = "Read-only";
         }
+        if (audioNotice != null) {
+            if (SystemClock.elapsedRealtime() < audioNoticeUntil) {
+                text.insert(0, audioNotice + " · ");
+                if (tone == Ui.Tone.SUCCESS) tone = Ui.Tone.WARNING;
+            } else {
+                audioNotice = null;
+            }
+        }
         showStatus(text.toString(), tone, chip);
+    }
+
+    /** Main thread: shows an audio or microphone problem at the start of the status line for a while. */
+    private void showAudioNotice(String text) {
+        audioNotice = text;
+        audioNoticeUntil = SystemClock.elapsedRealtime() + AUDIO_NOTICE_MS;
+        if (phase == Phase.LIVE || phase == Phase.LEGACY) {
+            refreshStatusLine();
+        } else {
+            Toast.makeText(this, text, Toast.LENGTH_LONG).show();
+        }
     }
 
     // ---- Commands -----------------------------------------------------------------------
@@ -1516,12 +1704,19 @@ public class ScreenViewerActivity extends Activity {
             return;
         }
         boolean enable = !controlActive;
-        if (!enable) releaseAllInput();
+        if (!enable) {
+            releaseAllInput();
+            // The Work PC ends the microphone together with control.
+            stopMic(false);
+        }
         try {
             boolean sent = sendCommand(new JSONObject().put("cmd", "control").put("enable", enable), (ok, result, error) -> {
                 if (ok) {
                     controlActive = result.optBoolean("control_active", enable);
-                    if (!controlActive) setKeyboardMode(false);
+                    if (!controlActive) {
+                        setKeyboardMode(false);
+                        stopMic(false);
+                    }
                     Toast.makeText(this, controlActive
                             ? "You are in control. Tap to click, long-press to right-click, two fingers to scroll."
                             : "Control returned to the Work PC.", Toast.LENGTH_SHORT).show();
@@ -1534,6 +1729,161 @@ public class ScreenViewerActivity extends Activity {
             if (!sent) Toast.makeText(this, "The screen session is not connected.", Toast.LENGTH_SHORT).show();
         } catch (Exception ex) {
             Toast.makeText(this, ex.getMessage(), Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    // ---- Sound and microphone -----------------------------------------------------------
+
+    private void toggleSound() {
+        if (phase != Phase.LIVE || !audioCapable) {
+            Toast.makeText(this, "Sound is unavailable: " + soundUnavailableReason() + ".", Toast.LENGTH_LONG).show();
+            return;
+        }
+        soundOn = !soundOn;
+        Session value = session;
+        if (value != null) {
+            if (soundOn && !videoSuspended) value.startAudio(); else value.stopAudio();
+        }
+        sendAudioCommand(soundOn);
+        updateControls();
+    }
+
+    /** Main thread: turns the Work PC's sound on or off for this session. */
+    private void sendAudioCommand(boolean enable) {
+        Session from = session;
+        try {
+            sendCommand(new JSONObject().put("cmd", "audio").put("enable", enable), (ok, result, error) -> {
+                if (ok || session != from || !enable) {
+                    if (!ok) Log.w(LOG_TAG, "screen audio off failed: " + error);
+                    return;
+                }
+                // The Work PC could not start its sound: show why and leave the toggle off.
+                soundOn = false;
+                from.stopAudio();
+                showAudioNotice("Sound: " + describeError(error));
+                updateControls();
+            });
+        } catch (Exception ex) {
+            Log.w(LOG_TAG, "screen audio command failed: " + ex.getMessage());
+        }
+    }
+
+    private void toggleMic() {
+        if (micActive || micPending) {
+            stopMic(true);
+            return;
+        }
+        if (phase != Phase.LIVE || !controlActive || !micCapable) {
+            Toast.makeText(this, "The microphone is unavailable: " + micUnavailableReason() + ".", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_RECORD_AUDIO);
+            return;
+        }
+        startMic();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode != REQUEST_RECORD_AUDIO) return;
+        boolean granted = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
+        if (!granted) {
+            showAudioNotice("Microphone: permission denied; allow DeskFerry to record audio in Android settings");
+            return;
+        }
+        if (phase == Phase.LIVE && controlActive && micCapable && !micActive && !micPending) startMic();
+    }
+
+    /** Main thread: asks the Work PC for its remote microphone and, once accepted, starts capturing. */
+    private void startMic() {
+        Session from = session;
+        if (from == null || !from.live) return;
+        int request = ++micRequest;
+        micPending = true;
+        try {
+            boolean sent = sendCommand(new JSONObject().put("cmd", "mic").put("enable", true), (ok, result, error) -> {
+                if (request != micRequest || session != from) return;
+                micPending = false;
+                if (!ok || !result.optBoolean("mic", true)) {
+                    showAudioNotice("Microphone: " + micErrorText(error));
+                    updateControls();
+                    return;
+                }
+                if (!controlActive) {
+                    updateControls();
+                    return;
+                }
+                try {
+                    micCapture = MicCapture.start(from::sendMic,
+                            message -> mainHandler.post(() -> onMicFailed(from, request, message)));
+                    micActive = true;
+                } catch (IOException ex) {
+                    sendMicOff();
+                    showAudioNotice("Microphone: " + ex.getMessage());
+                }
+                updateControls();
+                refreshStatusLine();
+            });
+            if (!sent) {
+                micPending = false;
+                showAudioNotice("Microphone: the screen session is not connected");
+            }
+        } catch (Exception ex) {
+            micPending = false;
+            showAudioNotice("Microphone: " + ex.getMessage());
+        }
+        updateControls();
+    }
+
+    private void onMicFailed(Session from, int request, String message) {
+        if (session != from || request != micRequest || !micActive) return;
+        stopMic(true);
+        showAudioNotice("Microphone: " + message);
+    }
+
+    /**
+     * Main thread: stops capturing. With {@code notify}, also tells the Work PC, but only while
+     * control is still on (the Work PC ends the microphone with control by itself).
+     */
+    private void stopMic(boolean notify) {
+        boolean wasOn = micActive || micPending;
+        micRequest++;
+        micActive = false;
+        micPending = false;
+        MicCapture capture = micCapture;
+        micCapture = null;
+        if (capture != null) capture.close();
+        if (!wasOn) return;
+        if (notify && controlActive) sendMicOff();
+        updateControls();
+        refreshStatusLine();
+    }
+
+    private void sendMicOff() {
+        try {
+            sendCommand(new JSONObject().put("cmd", "mic").put("enable", false), null);
+        } catch (Exception ex) {
+            Log.w(LOG_TAG, "screen microphone off failed: " + ex.getMessage());
+        }
+    }
+
+    /** The status text for a refused microphone request. */
+    static String micErrorText(String error) {
+        String value = error == null ? "" : error.trim();
+        int colon = value.indexOf(':');
+        String code = colon < 0 ? value : value.substring(0, colon).trim();
+        switch (code) {
+            case "control_not_enabled": return "take control before sending your microphone";
+            case "unsupported": return "the Work PC has no remote microphone; install VB-CABLE in DeskFerry Work Services";
+            case "failed":
+                if (colon >= 0 && colon + 1 < value.length()) return value.substring(colon + 1).trim();
+                return "the Work PC's remote microphone is not available";
+            default: {
+                String text = describeError(error);
+                return text.isEmpty() ? text : Character.toLowerCase(text.charAt(0)) + text.substring(1);
+            }
         }
     }
 

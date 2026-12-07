@@ -51,8 +51,10 @@ type SessionState struct {
 	ClientName    string
 	ClientKind    string
 	ControlActive bool
-	Live          bool
-	Ended         bool
+	// MicActive says the remote side is supplying this PC's microphone.
+	MicActive bool
+	Live      bool
+	Ended     bool
 }
 
 // LiveServerOptions configures one live session on the Work side.
@@ -68,7 +70,11 @@ type LiveServerOptions struct {
 	Control <-chan bool
 	// VideoEncoder opens an H.264 encoder; nil disables video.
 	VideoEncoder VideoEncoderFactory
-	Logf         func(format string, args ...any)
+	// Audio opens the Work PC's sound; nil disables audio.
+	Audio AudioSourceFactory
+	// Mic opens the virtual microphone; nil means the Work PC has none.
+	Mic  MicSinkFactory
+	Logf func(format string, args ...any)
 }
 
 const (
@@ -120,6 +126,7 @@ type liveServer struct {
 	// the sender goroutine, so capturing and encoding the next frame overlap
 	// with sending this one.
 	frames chan frameJob
+	audio  audioState
 	perf   framePerf
 	video  *videoStream
 	// videoFailures counts encoder failures in this session.
@@ -175,7 +182,7 @@ func ServeLive(ctx context.Context, rw io.ReadWriter, request Request, opts Live
 		Width:          bounds.Dx(),
 		Height:         bounds.Dy(),
 		ControlAllowed: opts.ControlAllowed,
-		Capabilities:   liveCapabilities(opts.VideoEncoder != nil),
+		Capabilities:   liveCapabilities(opts.VideoEncoder != nil, opts.Audio != nil, opts.Mic != nil && opts.ControlAllowed),
 	}
 	if err := WriteFrame(rw, Frame{Type: FrameHello, Live: &hello}, nil); err != nil {
 		return err
@@ -217,6 +224,9 @@ func ServeLive(ctx context.Context, rw io.ReadWriter, request Request, opts Live
 	go func() { readErr <- server.readLoop(ctx) }()
 	go server.inputLoop(ctx)
 	go server.frameSender(ctx)
+	if server.audioWanted() {
+		_ = server.setAudio(ctx, true)
+	}
 	loopErr := make(chan error, 1)
 	go func() { loopErr <- server.frameLoop(ctx, frame) }()
 	select {
@@ -226,6 +236,7 @@ func ServeLive(ctx context.Context, rw io.ReadWriter, request Request, opts Live
 		err = ctx.Err()
 	}
 	cancel()
+	server.stopAudio()
 	server.stopVideo()
 	opts.Host.ReleaseAll()
 	if errors.Is(err, io.EOF) {
@@ -242,6 +253,7 @@ func (s *liveServer) notifyState(ended bool) {
 		ClientName:    s.request.Name,
 		ClientKind:    s.request.Client,
 		ControlActive: s.controlActive.Load(),
+		MicActive:     !ended && s.micActive(),
 		Live:          true,
 		Ended:         ended,
 	})
@@ -262,6 +274,8 @@ func (s *liveServer) readLoop(ctx context.Context) error {
 		case recPing:
 			s.outbox.send(recPong, payload)
 		case recPong:
+		case recMic:
+			s.handleMic(payload)
 		case recJSON:
 			var command Command
 			if err := json.Unmarshal(payload, &command); err != nil {
@@ -302,10 +316,19 @@ func (s *liveServer) dispatch(ctx context.Context, command Command) {
 			}
 		}
 		s.controlActive.Store(command.Enable)
+		if !command.Enable {
+			// The microphone belongs to control: it ends with it.
+			_ = s.setMic(false)
+		}
 		s.notifyState(false)
 		s.logf("screen control enabled=%t client=%s name=%q yield_to_human=%t", command.Enable, s.request.Client, s.request.Name, command.YieldToHuman)
 		s.reply(command.ID, map[string]bool{"control_active": command.Enable}, nil)
 		s.pushStatusSoon()
+	case "audio":
+		s.reply(command.ID, map[string]bool{"audio": command.Enable}, s.setAudio(ctx, command.Enable))
+	case "mic":
+		err := s.setMic(command.Enable)
+		s.reply(command.ID, map[string]bool{"mic": err == nil && command.Enable}, err)
 	case "refresh", "settle", "quality", "status":
 		select {
 		case s.commands <- command:
@@ -793,6 +816,7 @@ func (s *liveServer) frameLoop(ctx context.Context, first *image.RGBA) error {
 			if !enable && s.controlActive.Load() {
 				s.controlActive.Store(false)
 				s.opts.Host.ReleaseAll()
+				_ = s.setMic(false)
 				s.notifyState(false)
 				lastStatusAt = time.Time{}
 				s.logf("screen control stopped from the Work PC banner")

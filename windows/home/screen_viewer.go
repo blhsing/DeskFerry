@@ -35,20 +35,23 @@ type screenViewer struct {
 	// cfg is the destination the viewer was opened for. The viewer keeps it,
 	// so choosing another destination in the main window, which stays usable,
 	// does not redirect an open viewer.
-	cfg        config
-	mw         *walk.MainWindow
-	viewport   *walk.ScrollView
-	canvas     *walk.CustomWidget
-	status     *walk.Label
-	stats      *walk.Label
-	liveButton *walk.PushButton
-	control    *walk.PushButton
-	cadButton  *walk.PushButton
-	clipSend   *walk.PushButton
-	clipGet    *walk.PushButton
-	zoomBox    *walk.ComboBox
-	minFPSBox  *walk.ComboBox
-	minFPS     int
+	cfg         config
+	mw          *walk.MainWindow
+	viewport    *walk.ScrollView
+	canvas      *walk.CustomWidget
+	status      *walk.Label
+	stats       *walk.Label
+	liveButton  *walk.PushButton
+	control     *walk.PushButton
+	cadButton   *walk.PushButton
+	clipSend    *walk.PushButton
+	soundButton *walk.PushButton
+	micButton   *walk.PushButton
+	audio       viewerAudio
+	clipGet     *walk.PushButton
+	zoomBox     *walk.ComboBox
+	minFPSBox   *walk.ComboBox
+	minFPS      int
 
 	mu                   sync.Mutex
 	cancel               context.CancelFunc
@@ -277,6 +280,8 @@ func (v *screenViewer) createWindow(title string) error {
 					toolButton(&v.cadButton, "Ctrl+Alt+Del", "Send Ctrl+Alt+Del to the Work PC", v.sendSAS),
 					toolButton(&v.clipSend, "Send clipboard", "Copy this PC's clipboard text to the Work PC", v.sendClipboard),
 					toolButton(&v.clipGet, "Get clipboard", "Copy the Work PC's clipboard text to this PC", v.getClipboard),
+					toolButton(&v.soundButton, "Sound: on", "Play the Work PC's sound on this PC", v.toggleSound),
+					toolButton(&v.micButton, "Mic: off", "While you have control, send this PC's microphone as the Work PC's microphone (needs VB-CABLE on the Work PC)", v.toggleMic),
 					spacer(),
 					toolbarLabel("Zoom"),
 					ComboBox{
@@ -493,6 +498,7 @@ func (v *screenViewer) runSession(ctx context.Context, reconnecting bool) (bool,
 		OnFrame:      v.onFrame,
 		OnStatus:     v.onStatus,
 		OnCursor:     v.onCursor,
+		OnAudio:      v.onAudio,
 	})
 	if err != nil {
 		_ = conn.Close()
@@ -527,6 +533,10 @@ func (v *screenViewer) runSession(ctx context.Context, reconnecting bool) (bool,
 		}
 	}
 	v.onUI(v.updateControlButtons)
+	go v.applySoundSetting(client)
+	// The sound output and microphone belong to this session.
+	defer v.closeAudioOutput()
+	defer v.stopMic(false)
 	v.statsAt = time.Now()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -758,6 +768,22 @@ func (v *screenViewer) updateControlButtons() {
 	if v.clipGet != nil {
 		v.clipGet.SetEnabled(live)
 	}
+	if v.soundButton != nil {
+		v.soundButton.SetEnabled(live && client.HasCapability(screenview.CapabilityAudio))
+		text := "Sound: off"
+		if v.soundOn() {
+			text = "Sound: on"
+		}
+		_ = v.soundButton.SetText(text)
+	}
+	if v.micButton != nil {
+		v.micButton.SetEnabled(allowed && controlling && client.HasCapability(screenview.CapabilityMic))
+		text := "Mic: off"
+		if v.micOn() {
+			text = "Mic: on"
+		}
+		_ = v.micButton.SetText(text)
+	}
 }
 
 func (v *screenViewer) toggleControl() {
@@ -792,6 +818,8 @@ func (v *screenViewer) setControlling(enable bool) {
 	if !v.controlling.Swap(false) {
 		return
 	}
+	// The Work PC ends the microphone together with control.
+	v.stopMic(false)
 	v.queueInput(screenview.InputEvent{T: "release_all"})
 	if client != nil {
 		go func() {

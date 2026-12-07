@@ -12,6 +12,9 @@
 // ---------------------------------------------------------------- protocol
 
 const MSG_FRAME_START = 0x01, MSG_RECT = 0x02, MSG_FRAME_END = 0x03;
+// Audio: 0x04 carries the Work PC's sound (ADTS AAC) to the page; 0x05
+// carries this Mac's microphone (16-bit little-endian mono PCM) to the agent.
+const MSG_AUDIO = 0x04, MSG_MIC = 0x05;
 const ENC_SOLID = 0, ENC_PNG = 1, ENC_JPEG = 2;
 const MAX_CANVAS_SIDE = 16384;
 
@@ -31,6 +34,9 @@ function parseBinaryMessage(data) {
     case MSG_FRAME_END:
       if (bytes.length < 6) return null;
       return { kind: 'end', seq: view.getUint32(1), flags: bytes[5], lossless: (bytes[5] & 1) !== 0 };
+    case MSG_AUDIO:
+      if (bytes.length < 2) return null;
+      return { kind: 'audio', data: bytes.subarray(1) };
     default:
       return null;
   }
@@ -268,6 +274,119 @@ function formatRate(kbps) {
   return Math.round(kbps) + ' kbps';
 }
 
+// ------------------------------------------------------------------- audio
+
+const ADTS_RATES = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
+const AAC_FRAME_SAMPLES = 1024;
+
+// splitAdts splits ADTS AAC data into frames. Each frame has its header
+// fields and payload (the raw AAC data after the header). Bytes before a
+// sync word are skipped; an incomplete frame at the end is dropped.
+function splitAdts(data) {
+  const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+  const frames = [];
+  let offset = 0;
+  while (offset + 7 <= bytes.length) {
+    if (bytes[offset] !== 0xFF || (bytes[offset + 1] & 0xF6) !== 0xF0) { offset++; continue; }
+    const b2 = bytes[offset + 2], b3 = bytes[offset + 3];
+    const headerLength = (bytes[offset + 1] & 1) ? 7 : 9;
+    const frameLength = ((b3 & 3) << 11) | (bytes[offset + 4] << 3) | (bytes[offset + 5] >> 5);
+    const rateIndex = (b2 >> 2) & 0x0F;
+    if (frameLength <= headerLength || rateIndex >= ADTS_RATES.length) { offset++; continue; }
+    if (offset + frameLength > bytes.length) break;
+    frames.push({
+      objectType: ((b2 >> 6) & 3) + 1,
+      rateIndex,
+      sampleRate: ADTS_RATES[rateIndex],
+      channels: ((b2 & 1) << 2) | (b3 >> 6),
+      blocks: (bytes[offset + 6] & 3) + 1,
+      payload: bytes.subarray(offset + headerLength, offset + frameLength),
+    });
+    offset += frameLength;
+  }
+  return frames;
+}
+
+// adtsAudioSpecificConfig builds the two-byte AudioSpecificConfig that a
+// WebCodecs AAC decoder takes as its description for raw (header-less) frames.
+function adtsAudioSpecificConfig(frame) {
+  const value = (frame.objectType << 11) | (frame.rateIndex << 7) | (frame.channels << 3);
+  return new Uint8Array([value >> 8, value & 0xFF]);
+}
+
+// scheduleAudio places a decoded chunk on the playback timeline (seconds on
+// the AudioContext clock). After an underrun it starts again a little ahead
+// of now; a chunk that would end more than maxAhead after now is dropped, so
+// latency never grows beyond it.
+function scheduleAudio(now, playhead, duration, lead, maxAhead) {
+  lead = lead === undefined ? 0.06 : lead;
+  maxAhead = maxAhead === undefined ? 0.25 : maxAhead;
+  const start = playhead > now + 0.005 ? playhead : now + lead;
+  if (start + duration - now > maxAhead) return { drop: true, start, playhead };
+  return { drop: false, start, playhead: start + duration };
+}
+
+// floatToInt16 converts one sample in [-1, 1] to 16-bit PCM.
+function floatToInt16(value) {
+  const sample = Math.max(-1, Math.min(1, Number(value) || 0));
+  return sample < 0 ? Math.round(sample * 0x8000) : Math.round(sample * 0x7FFF);
+}
+
+// micMessage frames 16-bit samples as a microphone message (little-endian).
+function micMessage(samples) {
+  const bytes = new Uint8Array(1 + samples.length * 2);
+  const view = new DataView(bytes.buffer);
+  bytes[0] = MSG_MIC;
+  for (let i = 0; i < samples.length; i++) view.setInt16(1 + i * 2, samples[i], true);
+  return bytes;
+}
+
+// createMicEncoder turns microphone samples at inRate into microphone
+// messages of chunkSamples 16-bit mono samples at outRate (320 = 20 ms at
+// 16 kHz). Each output sample averages the input samples it covers, which
+// also filters out what the lower rate cannot carry.
+function createMicEncoder(inRate, outRate, chunkSamples) {
+  outRate = outRate || 16000;
+  chunkSamples = chunkSamples || Math.round(outRate / 50);
+  const ratio = inRate > 0 ? inRate / outRate : 1;
+  const chunk = new Int16Array(chunkSamples);
+  let fill = 0, sum = 0, count = 0, phase = 0, last = 0;
+  return {
+    push(input) {
+      const messages = [];
+      for (let i = 0; i < input.length; i++) {
+        sum += input[i]; count++; phase += 1;
+        while (phase >= ratio) {
+          phase -= ratio;
+          if (count) { last = sum / count; sum = 0; count = 0; }
+          chunk[fill++] = floatToInt16(last);
+          if (fill === chunkSamples) { messages.push(micMessage(chunk)); fill = 0; }
+        }
+      }
+      return messages;
+    }
+  };
+}
+
+// MIC_WORKLET collects microphone samples on the audio thread and posts them
+// to the page in blocks of about 20 ms.
+const MIC_WORKLET = `
+class DeskFerryMic extends AudioWorkletProcessor {
+  constructor() { super(); this.block = new Float32Array(1024); this.fill = 0; }
+  process(inputs) {
+    const input = inputs[0] && inputs[0][0];
+    if (input) {
+      for (let i = 0; i < input.length; i++) {
+        this.block[this.fill++] = input[i];
+        if (this.fill === this.block.length) { this.port.postMessage(this.block.slice(0)); this.fill = 0; }
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('deskferry-mic', DeskFerryMic);
+`;
+
 // =================================================================== viewer
 
 function initViewer() {
@@ -350,6 +469,7 @@ function initViewer() {
       if (ws !== socket) return;
       socketUp = true; everConnected = true; attempt = 0;
       generation++; frame = null; state = null;
+      send({ type: 'sound', enable: soundOn() });
       if (wantLive) startLive();
       render();
     };
@@ -363,6 +483,8 @@ function initViewer() {
       generation++; frame = null;
       clearStartPending();
       clearInput();
+      stopMic(false, '');
+      closeAudioDecoder();
       failClipboard('The connection to DeskFerry Home was lost.');
       scheduleReconnect();
       render();
@@ -457,15 +579,30 @@ function initViewer() {
         clearInput();
       }
     }
+    // The microphone lives only as long as control: the Work PC ends it with
+    // control, and with the session.
+    if (mic.want) {
+      if (!isControlling()) stopMic(true, '');
+      else if (next.mic_active === true) mic.confirmed = true;
+      else if (mic.confirmed) stopMic(false, 'The Work PC ended your microphone.');
+    }
     render();
   }
 
   function onError(message) {
     const raw = String(message.error || '');
+    if (message.for === 'mic' || message.for === 'sound') {
+      // Audio errors leave control and the clipboard alone.
+      if (message.for === 'mic') stopMic(false, '');
+      notice(friendlyError(raw), 'danger');
+      render();
+      return;
+    }
     const code = errorCode(raw);
     const inputOnly = code === 'human_active' || code === 'screen_locked';
     if (control.want && (code === 'control_not_allowed' || code === 'control_not_enabled' || (!control.confirmed && !inputOnly))) {
       control.want = false; control.confirmed = false;
+      stopMic(true, '');
       clearInput();
     }
     if (code !== 'human_active') failClipboard('');
@@ -479,7 +616,9 @@ function initViewer() {
     const message = parseBinaryMessage(data);
     if (!message) return;
     bytesIn += data.byteLength;
-    if (message.kind === 'start') {
+    if (message.kind === 'audio') {
+      onAudio(message.data);
+    } else if (message.kind === 'start') {
       frame = { seq: message.seq, width: message.width, height: message.height, keyframe: message.keyframe, rects: [] };
     } else if (message.kind === 'rect') {
       if (frame) frame.rects.push(prepareRect(message));
@@ -604,6 +743,209 @@ function initViewer() {
     if (now - refreshAt < 2000) return false;
     refreshAt = now;
     return send({ type: 'refresh' });
+  }
+
+  // --------------------------------------------------------------- audio
+
+  // Sound: the Work PC's ADTS AAC frames are decoded with WebCodecs and
+  // scheduled on an AudioContext a little ahead of now (see scheduleAudio).
+  const SOUND_SETTING = 'deskferry.screen.sound';
+  const AudioContextClass = typeof window !== 'undefined' ? (window.AudioContext || window.webkitAudioContext) : undefined;
+  const soundSupported = typeof AudioDecoder === 'function' && typeof EncodedAudioChunk === 'function' && typeof AudioContextClass === 'function';
+  let soundWant = true;
+  try { soundWant = localStorage.getItem(SOUND_SETTING) !== '0'; } catch (error) { /* storage is unavailable */ }
+  let audioCtx = null, audioDecoder = null, audioConfig = '', audioTimestamp = 0, playhead = 0, soundHintShown = false;
+
+  function soundOn() { return soundWant && soundSupported; }
+
+  // ensureAudioContext creates the shared AudioContext. Browsers start it
+  // suspended until the user interacts with the page.
+  function ensureAudioContext() {
+    if (!audioCtx && typeof AudioContextClass === 'function') {
+      try { audioCtx = new AudioContextClass({ latencyHint: 'interactive' }); } catch (error) { audioCtx = null; }
+    }
+    return audioCtx;
+  }
+  function resumeAudio() {
+    if (audioCtx && audioCtx.state === 'suspended' && (soundOn() || mic.want)) audioCtx.resume().catch(() => { /* needs a user gesture */ });
+  }
+  document.addEventListener('pointerdown', resumeAudio, true);
+  document.addEventListener('keydown', resumeAudio, true);
+
+  function closeAudioDecoder() {
+    if (audioDecoder) {
+      try { audioDecoder.close(); } catch (error) { /* already closed */ }
+    }
+    audioDecoder = null; audioConfig = ''; playhead = 0;
+  }
+
+  function onAudio(data) {
+    if (!soundOn()) return;
+    for (const frame of splitAdts(data)) {
+      if (frame.blocks !== 1 || frame.channels < 1) continue;
+      const key = frame.objectType + '/' + frame.sampleRate + '/' + frame.channels;
+      if (!audioDecoder || audioConfig !== key) {
+        closeAudioDecoder();
+        const decoder = new AudioDecoder({
+          output: audio => playAudio(audio, decoder),
+          error: () => { if (decoder === audioDecoder) closeAudioDecoder(); },
+        });
+        try {
+          decoder.configure({ codec: 'mp4a.40.2', sampleRate: frame.sampleRate, numberOfChannels: frame.channels, description: adtsAudioSpecificConfig(frame) });
+        } catch (error) {
+          continue;
+        }
+        audioDecoder = decoder; audioConfig = key;
+      }
+      // A decoder that falls behind drops sound rather than delaying it.
+      if (audioDecoder.decodeQueueSize > 8) continue;
+      try {
+        audioDecoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: audioTimestamp, data: frame.payload }));
+      } catch (error) {
+        closeAudioDecoder();
+        continue;
+      }
+      audioTimestamp += Math.round(AAC_FRAME_SAMPLES * 1e6 / frame.sampleRate);
+    }
+  }
+
+  function playAudio(audio, decoder) {
+    try {
+      const context = decoder === audioDecoder && soundOn() ? ensureAudioContext() : null;
+      if (!context) return;
+      if (context.state !== 'running') {
+        if (!soundHintShown) { soundHintShown = true; notice('Click the screen to hear the Work PC.', 'info'); }
+        return;
+      }
+      const frames = audio.numberOfFrames, channels = audio.numberOfChannels;
+      if (!frames || !channels) return;
+      const buffer = context.createBuffer(channels, frames, audio.sampleRate);
+      for (let channel = 0; channel < channels; channel++) {
+        const samples = new Float32Array(frames);
+        audio.copyTo(samples, { planeIndex: channel, format: 'f32-planar' });
+        buffer.copyToChannel(samples, channel);
+      }
+      const plan = scheduleAudio(context.currentTime, playhead, buffer.duration);
+      playhead = plan.playhead;
+      if (plan.drop) return;
+      const source = context.createBufferSource();
+      source.buffer = buffer;
+      source.connect(context.destination);
+      source.start(plan.start);
+    } catch (error) {
+      // An unplayable chunk is skipped.
+    } finally {
+      audio.close();
+    }
+  }
+
+  function setSound(on) {
+    if (on && !soundSupported) { notice('This browser cannot play the Work PC’s sound.', 'warning'); return; }
+    soundWant = on;
+    try { localStorage.setItem(SOUND_SETTING, on ? '1' : '0'); } catch (error) { /* storage is unavailable */ }
+    if (on) { soundHintShown = false; const context = ensureAudioContext(); if (context && context.state === 'suspended') context.resume().catch(() => {}); }
+    else closeAudioDecoder();
+    send({ type: 'sound', enable: on });
+    render();
+  }
+
+  // Microphone: captured while you control the Work PC, downsampled to
+  // 16 kHz mono 16-bit PCM and sent in 20 ms messages.
+  const mic = { want: false, confirmed: false, stream: null, source: null, node: null, sink: null, encoder: null };
+  let micWorkletContext = null;
+
+  function micBlockReason() {
+    if (!(typeof navigator !== 'undefined' && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) || typeof AudioContextClass !== 'function') {
+      return 'This browser cannot send your microphone.';
+    }
+    if (!isControlling() || !state || state.control_active !== true) return 'Take control to send your microphone.';
+    if (state.mic !== true) return 'This Work PC has no remote microphone.';
+    return '';
+  }
+
+  function teardownMic() {
+    const { stream, source, node, sink } = mic;
+    mic.stream = mic.source = mic.node = mic.sink = mic.encoder = null;
+    if (node) {
+      if (node.port) node.port.onmessage = null;
+      node.onaudioprocess = null;
+      try { node.disconnect(); } catch (error) { /* not connected */ }
+    }
+    for (const item of [source, sink]) { if (item) { try { item.disconnect(); } catch (error) { /* not connected */ } } }
+    if (stream) for (const track of stream.getTracks()) track.stop();
+  }
+
+  // stopMic stops sending the microphone; tell says to let the agent know.
+  function stopMic(tell, message) {
+    if (!mic.want && !mic.stream) return;
+    if (tell && mic.want) send({ type: 'mic', enable: false });
+    mic.want = false; mic.confirmed = false;
+    teardownMic();
+    if (message) notice(message, 'warning');
+    render();
+  }
+
+  async function startMic() {
+    const reason = micBlockReason();
+    if (reason) { notice(reason, 'warning'); return; }
+    mic.want = true; mic.confirmed = false;
+    render();
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    } catch (error) {
+      if (mic.want) { mic.want = false; notice('This page could not use the microphone. Allow microphone access and try again.', 'danger'); render(); }
+      return;
+    }
+    if (!mic.want) { for (const track of stream.getTracks()) track.stop(); return; }
+    mic.stream = stream;
+    try {
+      const context = ensureAudioContext();
+      if (context.state === 'suspended') await context.resume();
+      const onSamples = samples => {
+        if (!mic.want || !mic.confirmed || !mic.encoder || !ws || ws.readyState !== 1) return;
+        // Behind a slow socket, the microphone is dropped rather than delayed.
+        if (ws.bufferedAmount > 32768) return;
+        for (const message of mic.encoder.push(samples)) ws.send(message);
+      };
+      let node = null;
+      if (context.audioWorklet && typeof AudioWorkletNode === 'function') {
+        try {
+          if (micWorkletContext !== context) {
+            const url = URL.createObjectURL(new Blob([MIC_WORKLET], { type: 'text/javascript' }));
+            try { await context.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
+            micWorkletContext = context;
+          }
+          node = new AudioWorkletNode(context, 'deskferry-mic', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
+          node.port.onmessage = event => onSamples(event.data);
+        } catch (error) {
+          node = null;
+        }
+      }
+      if (!node) {
+        node = context.createScriptProcessor(2048, 1, 1);
+        node.onaudioprocess = event => onSamples(event.inputBuffer.getChannelData(0));
+      }
+      if (!mic.want || mic.stream !== stream) { try { node.disconnect(); } catch (error) { /* not connected */ } return; }
+      mic.encoder = createMicEncoder(context.sampleRate);
+      mic.source = context.createMediaStreamSource(stream);
+      mic.node = node;
+      // A silent sink keeps the capture node running without playing it back.
+      mic.sink = context.createGain();
+      mic.sink.gain.value = 0;
+      mic.source.connect(node);
+      node.connect(mic.sink);
+      mic.sink.connect(context.destination);
+    } catch (error) {
+      stopMic(false, 'The microphone could not be started.');
+      return;
+    }
+    if (!send({ type: 'mic', enable: true })) stopMic(false, 'Not connected to DeskFerry Home.');
+  }
+
+  function toggleMic() {
+    if (mic.want) stopMic(true, '');
+    else startMic();
   }
 
   // -------------------------------------------------------------- cursor
@@ -741,8 +1083,9 @@ function initViewer() {
     if (on) {
       const reason = controlBlockReason();
       if (reason) { notice(reason, 'warning'); return; }
-    } else if (isControlling()) {
-      releaseAll();
+    } else {
+      stopMic(true, '');
+      if (isControlling()) releaseAll();
     }
     control.want = on; control.confirmed = false;
     clearInput();
@@ -754,6 +1097,7 @@ function initViewer() {
   // dropControl ends control locally after the Work side refused or ended it.
   function dropControl(message) {
     control.want = false; control.confirmed = false;
+    stopMic(true, '');
     clearInput();
     notice(message, 'warning');
   }
@@ -1119,6 +1463,22 @@ function initViewer() {
     $('controlTools').hidden = !controlling;
     $('save').setAttribute('aria-disabled', hasFrame ? 'false' : 'true');
 
+    // Audio: Sound is a preference that also applies to later sessions; the
+    // microphone is available only while you control the Work PC.
+    const soundBtn = $('soundBtn'), sounding = soundOn();
+    const soundReason = !soundSupported ? 'This browser cannot play the Work PC\'s sound.'
+      : phase === 'legacy' || (phase === 'live' && info.audio !== true) ? 'This Work PC does not stream its sound.' : '';
+    soundBtn.setAttribute('aria-pressed', sounding ? 'true' : 'false');
+    soundBtn.setAttribute('aria-disabled', soundReason ? 'true' : 'false');
+    soundBtn.title = soundReason || (sounding ? 'Mute the Work PC\'s sound' : 'Play the Work PC\'s sound on this Mac');
+    $('soundIcon').setAttribute('href', sounding && !soundReason ? '#i-sound' : '#i-sound-off');
+    const micBtn = $('micBtn'), micReason = mic.want ? '' : micBlockReason();
+    micBtn.setAttribute('aria-pressed', mic.want ? 'true' : 'false');
+    micBtn.setAttribute('aria-disabled', micReason ? 'true' : 'false');
+    micBtn.classList.toggle('mic-live', mic.want && mic.confirmed);
+    micBtn.title = micReason || (mic.want && mic.confirmed ? 'The Work PC is hearing your microphone. Select to stop.'
+      : mic.want ? 'Starting your microphone…' : 'Send your microphone to the Work PC');
+
     // Work desktop state.
     const desktop = String(info.desktop || ''), secure = desktop !== '' && desktop.toLowerCase() !== 'default';
     const showLock = (phase === 'live' || phase === 'legacy') && (info.locked === true || secure);
@@ -1173,6 +1533,11 @@ function initViewer() {
   $('sasBtn').addEventListener('click', () => { if (send({ type: 'sas' })) notice('Ctrl+Alt+Del sent to the Work PC.', 'success'); });
   $('clipSendBtn').addEventListener('click', sendClipboard);
   $('clipGetBtn').addEventListener('click', getClipboard);
+  $('soundBtn').addEventListener('click', () => {
+    if (!soundSupported) { notice('This browser cannot play the Work PC\'s sound.', 'warning'); return; }
+    setSound(!soundWant);
+  });
+  $('micBtn').addEventListener('click', toggleMic);
   $('zoomIn').addEventListener('click', () => stepZoom(1));
   $('zoomOut').addEventListener('click', () => stepZoom(-1));
   $('fitBtn').addEventListener('click', () => setZoom(0));
@@ -1211,6 +1576,7 @@ if (typeof module !== 'undefined' && module.exports) {
     parseBinaryMessage, solidColor, rectMimeType, backoffDelay, errorCode, friendlyError,
     KEY_TABLE, codeToKey, keyEvent, isControlToggle, isMetaCode,
     buttonName, mapPoint, wheelToNotchUnits, wheelDelta, drainWheel,
-    clampZoom, formatZoom, parseZoomText, fitScale, nextZoomStep, formatRate
+    clampZoom, formatZoom, parseZoomText, fitScale, nextZoomStep, formatRate,
+    splitAdts, adtsAudioSpecificConfig, scheduleAudio, floatToInt16, micMessage, createMicEncoder
   };
 }

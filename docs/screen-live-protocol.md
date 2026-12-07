@@ -33,7 +33,8 @@ the Windows, macOS and Android viewers then open a new session, waiting 2, 4,
 
    `client` is `viewer` or `agent`. `name` is shown on the Work PC's sharing
    banner. An optional `features` array lists extra rect encodings the client
-   draws; `"scaled-jpeg"` allows encoding `3` and `"h264"` allows encoding `4`. An optional `min_fps` (0 to
+   draws; `"scaled-jpeg"` allows encoding `3` and `"h264"` allows encoding `4`;
+   `"audio"` says the client plays audio records (see Audio). An optional `min_fps` (0 to
    120, default 30) sets the frame rate compression aims for; `0` asks for
    lossless rects only.
 
@@ -113,6 +114,7 @@ All integers are big-endian and unsigned unless marked signed.
 |---|---|---|
 | `0x01` | finish | `C_mac(32)` |
 | `0x02` | ack | `seq(8)` of a completed frame |
+| `0x15` | mic | 16-bit little-endian mono PCM at 16000 Hz, at most 32000 bytes; accepted only while control is active and the microphone is on (see `mic`), otherwise dropped |
 | `0x20` | command | UTF-8 JSON command (below) |
 | `0x7E` | ping | any bytes (echoed in pong) |
 | `0x7F` | pong | echo of a ping payload |
@@ -124,6 +126,7 @@ All integers are big-endian and unsigned unless marked signed.
 | `0x10` | frame start | `seq(8) width(4) height(4) flags(1)`; flag `1` = keyframe (client resets its framebuffer to black at this size) |
 | `0x11` | rects | `count(2)` then per rect `x(2) y(2) w(2) h(2) enc(1) len(4) data(len)` |
 | `0x12` | frame end | `seq(8) flags(1)`; flag `1` = lossless (no lossy pixels remain), `2` = settled (no change pending) |
+| `0x14` | audio | one or more ADTS AAC-LC frames of the Work PC's sound, 48000 Hz stereo; sent only to clients that listed `"audio"` in `features`, until they turn it off |
 | `0x13` | cursor | `x(4, signed) y(4, signed) visible(1) shape_id(4) hot_x(2) hot_y(2) png_len(4) png` ; `png_len` is 0 when the shape is unchanged |
 | `0x20` | message | UTF-8 JSON message (below) |
 | `0x7E` | ping | any bytes |
@@ -165,6 +168,8 @@ gets exactly one `reply` message.
 | `ui_tree` | `depth` (default 6), `max_nodes` (default 400), `scope` (`foreground`/`focused`/`desktop`) | `{"nodes":[...]}` |
 | `ui_find` | `text`, `max` (default 20) | `{"nodes":[...]}` |
 | `sas` | | sends Ctrl+Alt+Del (secure attention sequence) |
+| `audio` | `enable` (bool) | `{"audio":bool}`; turns the Work PC's sound on or off for this session (it starts on when the client listed `"audio"`) |
+| `mic` | `enable` (bool) | `{"mic":bool}`; while control is active, opens the Work PC's virtual microphone for `mic` records. Ending control ends it. Errors: `control_not_enabled`, `unsupported` (no virtual microphone) |
 | `quality` | `max_fps` (1-120), `min_fps` (0-120; 0 = lossless only), `jpeg_quality` (0 = adaptive, else 20-95) | `{}` |
 
 UI nodes: `{"name","role","value","automation_id","class","enabled","focused",
@@ -199,6 +204,18 @@ Web and Android clients map their key codes to Windows virtual-key codes.
   example `Default` or `Winlogon`), `locked` (bool), `foreground_title`,
   `cursor` (`[x,y]`), `capture` (`dxgi`/`gdi`), `viewers` (sessions sharing the
   screen).
+
+## Audio
+
+The Work PC captures the sound its default output plays (WASAPI loopback) and
+encodes it as AAC-LC at 128 kbit/s; when nothing plays, nothing is sent. Its
+hello lists the capability `audio` when it can, and `mic` when it has a
+virtual microphone: VB-CABLE, which DeskFerry Work Services can install
+("Remote microphone"). Mic records are played into VB-CABLE's `CABLE Input`,
+so apps on the Work PC hear the viewer from the `CABLE Output` microphone,
+and the sharing banner says the microphone comes from the viewer. Viewers
+keep a jitter buffer of about 60 ms and drop audio rather than let latency
+grow past about 250 ms.
 
 ## Flow control and quality
 
@@ -237,19 +254,23 @@ Agent to page:
 - Text JSON `{"type":"state", ...}` whenever the session changes, with
   `status` (human-readable line), `phase` (`idle`, `connecting`, `live`,
   `legacy`, `error`, `stopped`), `control_allowed`, `control_active`,
-  `width`, `height`, `desktop`, `locked`, `foreground_title`, and `stats`
-  (`fps`, `kbps`, `quality` as numbers).
+  `width`, `height`, `desktop`, `locked`, `foreground_title`, `stats`
+  (`fps`, `kbps`, `quality` as numbers), `audio` and `mic` (the Work PC's
+  capabilities), `sound` (the page's sound setting) and `mic_active`.
 - Text JSON `{"type":"cursor","x","y","visible","hot_x","hot_y","shape_id",
   "shape"}`; `shape` is a `data:image/png;base64,...` URL sent only the first
   time a `shape_id` appears.
 - Text JSON `{"type":"clipboard","text"}` answering `clipboard_get`, and
-  `{"type":"error","error"}` for a failed page command.
+  `{"type":"error","error"}` for a failed page command; a failed `sound` or
+  `mic` command adds `"for":"sound"` or `"for":"mic"`.
 - Binary frame messages, big-endian:
   - `0x01` frame start: `seq(4) width(4) height(4) keyframe(1)`; on a
     keyframe or size change the page resets its canvas to that size.
   - `0x02` rect: `x(2) y(2) w(2) h(2) enc(1) data`; `enc` 0 = solid
     (`data` is R,G,B,A), 1 = PNG, 2 = JPEG.
   - `0x03` frame end: `seq(4) flags(1)` (1 = lossless).
+  - `0x04` audio: the Work PC's sound as ADTS AAC frames; dropped rather than
+    queued when the page is behind or has sound off.
 
 The page must draw rects in arrival order (decode asynchronously but apply in
 sequence) and reply `{"type":"ack","seq":n}` after drawing a frame. The agent
@@ -260,7 +281,10 @@ Page to agent (text JSON): `{"type":"start"}`, `{"type":"stop"}`,
 `{"type":"ack","seq"}`, `{"type":"control","enable":bool}`,
 `{"type":"input","events":[...]}` (events as in *Input events*),
 `{"type":"sas"}`, `{"type":"refresh"}`, `{"type":"clipboard_get"}`,
-`{"type":"clipboard_set","text"}`.
+`{"type":"clipboard_set","text"}`, `{"type":"sound","enable":bool}`,
+`{"type":"mic","enable":bool}`; and binary `0x05` followed by microphone PCM
+(16-bit little-endian mono, 16000 Hz), forwarded only while the Work PC has
+accepted the microphone.
 
 `api/screen/frame.png` still returns the current framebuffer as a PNG for
 saving.

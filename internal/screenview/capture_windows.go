@@ -347,6 +347,10 @@ func RunCaptureHelper(opts HelperOptions) error {
 		source := NewLiveSource()
 		defer source.Close()
 		host := NewLiveHost()
+		var mic MicSinkFactory
+		if VirtualMicAvailable() {
+			mic = VirtualMicSink
+		}
 		return ServeLive(ctx, stdioConn{Reader: os.Stdin, Writer: os.Stdout}, request, LiveServerOptions{
 			ScreenKey:      preamble.ScreenKey,
 			ControlAllowed: preamble.ControlAllowed,
@@ -356,6 +360,8 @@ func RunCaptureHelper(opts HelperOptions) error {
 			OnState:        publish,
 			Control:        control,
 			VideoEncoder:   mediaFoundationEncoder,
+			Audio:          WindowsAudioSource,
+			Mic:            mic,
 		})
 	}
 	publish(SessionState{ClientName: request.Name, ClientKind: request.Client})
