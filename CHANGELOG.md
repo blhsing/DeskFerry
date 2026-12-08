@@ -1,5 +1,12 @@
 # Release Notes
 
+## 0.21.1 - 2026-12-08
+
+- Paste images from the Android keyboard onto the Work PC. While you are in control, the screen viewer's typing field now accepts images from keyboards (Gboard's clipboard, for example: PNG, JPEG, GIF and WebP) instead of the keyboard saying "DeskFerry Home does not support image pasting here": the image goes to the Work PC's clipboard as a picture over the clipboard channel, and once it is there the viewer presses Ctrl+V, so it lands where you are typing. Without control or a clipboard channel, the viewer says why. Images copied in other Android apps were already synced; only the Android app changes.
+- Show one chosen monitor full screen where the viewer is. When **Display** shows one Work PC monitor, **Full screen** in the Windows Screen Viewer and the macOS viewer now fills the local monitor the viewer window is on with that monitor, instead of following the **Monitors** choices, which now apply when Display shows all monitors (the floating bar's Monitors button is greyed out meanwhile).
+- Leave H.264 video once the frame rate has room to spare. The Work PC switched back from H.264 to sharper JPEG only when the moving part of the screen shrank or the screen went still, so a session with lasting motion stayed on video even with the frame rate well above the viewer's minimum. It now also tries the next lighter level after five seconds at least 10% above the minimum; if that level cannot keep up, video comes back at once and the next try waits longer (10 seconds, doubling up to 2 minutes). Only the Work PC changes.
+- Make the full-screen floating bar draggable. In the Windows Screen Viewer, dragging the bar's grip did nothing and the pointer kept its arrow; the bar now follows the pointer while you hold the grip, the grip shows the move pointer, and it is drawn in the bar's dark colour instead of a light square. The macOS viewer's grip shows the same move pointer.
+
 ## 0.21.0 - 2026-12-08
 
 - Show a multi-monitor Work PC in several windows. **Split monitors** in the Windows Screen Viewer and the macOS viewer shows each Work PC monitor in a window of its own (on Windows the main window keeps the first). All windows share one session, so there is still one stream, one sound and one clipboard.

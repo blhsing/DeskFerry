@@ -16,4 +16,29 @@ assert.deepStrictEqual(M.defaultScreenMap(screens.slice(0, 1), work, 'W2'), ['W2
 const saved = { [M.screenKey(screens[1])]: '', [M.screenKey(screens[0])]: 'W9' };
 assert.deepStrictEqual(M.resolveScreenMap(screens, work, 'all', saved), ['W1', '']);
 assert.deepStrictEqual(M.barStart(1920, 400, 12), { x: 760, y: 12 });
-console.log('monitors.js helpers ok');
+(async () => {
+  // One Work PC monitor chosen in Display: plain full screen on this screen,
+  // no monitor windows, even with several screens.
+  const calls = [];
+  const fakeDoc = { getElementById: () => null, querySelector: () => null, body: { classList: { toggle() {} } } };
+  const fakeWin = {
+    addEventListener() {}, localStorage: { getItem: () => null },
+    getScreenDetails: async () => ({ screens: [{ left: 0, top: 0, width: 1920, height: 1080, isPrimary: true }, { left: 1920, top: 0, width: 1920, height: 1080 }] }),
+    open: () => { calls.push('open'); return {}; },
+  };
+  let shared = 'W2';
+  const fakeApi = {
+    displays: () => work, shared: () => shared, setDisplay: id => { shared = id; }, render() {}, notice() {},
+    destination: () => 'Home', fullscreenElement: () => null,
+    enterFullscreen: async () => { calls.push('plain'); }, exitFullscreen: async () => {},
+  };
+  const manager = M.createMonitorManager(fakeApi, fakeDoc, fakeWin);
+  await manager.toggleFullscreen();
+  assert.deepStrictEqual(calls, ['plain']);
+  assert.strictEqual(manager.isMapped(), false);
+  calls.length = 0; shared = 'all';
+  await manager.toggleFullscreen();
+  assert.deepStrictEqual(calls, ['open', 'open']);
+  assert.strictEqual(manager.isMapped(), true);
+  console.log('monitors.js helpers ok');
+})().catch(error => { console.error(error); process.exit(1); });

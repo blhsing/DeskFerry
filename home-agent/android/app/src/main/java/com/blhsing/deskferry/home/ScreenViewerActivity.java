@@ -2383,6 +2383,72 @@ public class ScreenViewerActivity extends Activity {
         cleaner.start();
     }
 
+    /** Image types the viewer's keyboard field accepts from keyboards. */
+    static final String[] KEYBOARD_IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp", "image/*"};
+
+    /** Whether a keyboard's pasted content is an image the viewer can send. */
+    static boolean isKeyboardImage(String mime) {
+        return mime != null && mime.toLowerCase(java.util.Locale.ROOT).startsWith("image/");
+    }
+
+    /** Set while an image pasted from the keyboard is on its way: once it is on the Work PC's clipboard, Ctrl+V pastes it. */
+    private volatile long keyboardPasteTicket;
+
+    /**
+     * Main thread: sends an image the keyboard pasted to the Work PC's clipboard as a picture, then
+     * pastes it there with Ctrl+V. release ends the keyboard's grant to read the image.
+     */
+    private boolean pasteKeyboardImage(Uri uri, String mime, Runnable release) {
+        ClipboardLink link = clipboardLink;
+        String reason = null;
+        if (phase != Phase.LIVE || !controlActive) reason = "take control first";
+        else if (!clipboardCapable) reason = "the Work PC's DeskFerry cannot receive clipboard copies; upgrade it";
+        else if (link == null || !clipboardChannelOpen) reason = "the clipboard channel is not open";
+        if (reason != null) {
+            release.run();
+            showClipboardNotice("Cannot paste the image on the Work PC: " + reason + ".", AUDIO_NOTICE_MS);
+            return true;
+        }
+        long ticket = outgoingTicket.incrementAndGet();
+        keyboardPasteTicket = ticket;
+        clipboardSender.execute(() -> {
+            try {
+                byte[] png = keyboardImagePng(uri, mime);
+                ClipboardChannel channel = link.channel();
+                if (channel == null) throw new IOException("the clipboard channel is not open");
+                ClipboardChannel.Outgoing copy = new ClipboardChannel.Outgoing();
+                copy.items.add(new ClipboardChannel.Outgoing.Item(ClipboardAssembly.PNG, png));
+                Log.i(LOG_TAG, "keyboard image: sending " + png.length + " bytes");
+                channel.send(copy, () -> outgoingTicket.get() == ticket);
+            } catch (IOException | RuntimeException ex) {
+                if (keyboardPasteTicket == ticket) keyboardPasteTicket = 0;
+                mainHandler.post(() -> showClipboardNotice("Could not paste the image on the Work PC: " + ex.getMessage() + ".", AUDIO_NOTICE_MS));
+            } finally {
+                release.run();
+            }
+        });
+        return true;
+    }
+
+    /** Sender thread: the keyboard's image as PNG (PNGs as they are; other images re-encoded). */
+    private byte[] keyboardImagePng(Uri uri, String mime) throws IOException {
+        android.content.ContentResolver resolver = getContentResolver();
+        java.io.ByteArrayOutputStream raw = new java.io.ByteArrayOutputStream();
+        try (InputStream in = resolver.openInputStream(uri)) {
+            if (in == null) throw new IOException("cannot open the image");
+            byte[] buffer = new byte[64 << 10];
+            for (int n; (n = in.read(buffer)) > 0; ) raw.write(buffer, 0, n);
+        }
+        byte[] data = raw.toByteArray();
+        if (ClipboardAssembly.PNG.equals(mime)) return data;
+        android.graphics.Bitmap bitmap = android.graphics.BitmapFactory.decodeByteArray(data, 0, data.length);
+        if (bitmap == null) throw new IOException("the image cannot be read");
+        java.io.ByteArrayOutputStream png = new java.io.ByteArrayOutputStream(data.length * 2);
+        bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, png);
+        bitmap.recycle();
+        return png.toByteArray();
+    }
+
     /** Main thread: remembers the Android clipboard as it is, so only later copies are sent. */
     private void noteClipboardBaseline() {
         if (!hasWindowFocus()) return; // Android only lets the focused app read the clipboard
@@ -2846,7 +2912,16 @@ public class ScreenViewerActivity extends Activity {
         @Override
         public void applied(String summary) {
             mainHandler.post(() -> {
-                if (this == clipboardLink) showClipboardNotice("Copied " + summary + " to the Work PC.", AUDIO_NOTICE_MS);
+                if (this != clipboardLink) return;
+                long ticket = keyboardPasteTicket;
+                if (ticket != 0 && ticket == outgoingTicket.get()) {
+                    // The image the keyboard pasted is on the Work PC's clipboard: paste it there.
+                    keyboardPasteTicket = 0;
+                    sendKey(0x56, false, true, false);
+                    showClipboardNotice("Pasted the image on the Work PC.", AUDIO_NOTICE_MS);
+                    return;
+                }
+                showClipboardNotice("Copied " + summary + " to the Work PC.", AUDIO_NOTICE_MS);
             });
         }
 
@@ -3175,6 +3250,9 @@ public class ScreenViewerActivity extends Activity {
                     | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
             outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN
                     | EditorInfo.IME_ACTION_NONE;
+            // Keyboards may paste images (their clipboard, stickers): accept them, so they go to the
+            // Work PC instead of "does not support image pasting here".
+            if (Build.VERSION.SDK_INT >= 25) outAttrs.contentMimeTypes = KEYBOARD_IMAGE_TYPES.clone();
             return new RemoteInputConnection(this);
         }
 
@@ -3197,6 +3275,22 @@ public class ScreenViewerActivity extends Activity {
 
         RemoteInputConnection(View view) {
             super(view, false);
+        }
+
+        @android.annotation.TargetApi(25)
+        @Override public boolean commitContent(android.view.inputmethod.InputContentInfo info, int flags, android.os.Bundle opts) {
+            if (info == null || info.getDescription() == null || info.getDescription().getMimeTypeCount() == 0) return false;
+            String mime = info.getDescription().getMimeType(0);
+            if (!isKeyboardImage(mime)) return false;
+            if ((flags & android.view.inputmethod.InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION) != 0) {
+                try {
+                    info.requestPermission();
+                } catch (RuntimeException ex) {
+                    Log.w(LOG_TAG, "keyboard image permission failed: " + ex);
+                    return false;
+                }
+            }
+            return pasteKeyboardImage(info.getContentUri(), mime, info::releasePermission);
         }
 
         @Override public boolean commitText(CharSequence text, int newCursorPosition) {

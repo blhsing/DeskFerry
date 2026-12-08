@@ -312,10 +312,13 @@ func (c *fpsController) decide(now time.Time, fps float64, busy, active bool, fr
 	shrunk := c.level > 0 && tiles*2 <= c.keptTiles[c.level]
 	spare := fps >= c.target*downgradeHeadroom || (!busy && shrunk)
 	if c.levels[c.level].Video {
-		// Video already sends the moving area at the rate the link allows;
-		// spare frame rate there does not mean JPEG could keep it. Try
-		// lighter levels only once the moving area has shrunk.
-		spare = shrunk
+		// Video sends the moving area at the rate the link allows, so spare
+		// frame rate there does not prove JPEG could keep it; but the link
+		// may have recovered, so a lighter level is tried after
+		// headroomWindows windows to spare. A failed try returns to video and
+		// waits longer before the next (initialCooldown doubling up to
+		// maximumCooldown), so video is not restarted often.
+		spare = shrunk || fps >= c.target*downgradeHeadroom
 	}
 	if spare {
 		c.headroom++

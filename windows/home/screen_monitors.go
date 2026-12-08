@@ -38,8 +38,6 @@ const (
 	wsClipChildren  = 0x02000000
 	wsExToolWindow  = 0x00000080
 	swpFrameChanged = 0x0020
-	wmNCLButtonDown = 0x00A1
-	htCaption       = 2
 	vkEscape        = 0x1B
 )
 
@@ -433,10 +431,22 @@ func (v *screenViewer) enterFullscreen() {
 	if v.split {
 		v.setSplit(false)
 	}
-	locals, _, assignments := v.assignments()
+	locals, remotes, assignments := v.assignments()
 	if len(locals) == 0 {
 		v.setStatus("Could not find this PC's monitors.")
 		return
+	}
+	// One Work PC monitor chosen in Display fills the monitor the window is
+	// on; the Monitors choices are for All monitors.
+	v.singleFullscreen = false
+	if single := singleDisplayChoice(remotes, loadViewerDisplay(v.cfg.SelectedDestination)); single != "" {
+		v.singleFullscreen = true
+		current := localMonitorFor(locals, v.mw.BoundsPixels())
+		assignments = make([]fullscreenAssignment, len(locals))
+		for index, local := range locals {
+			assignments[index].Local = local.ID
+		}
+		assignments[current].Remote = single
 	}
 	v.mapped = true
 	needsAll := false
@@ -474,6 +484,34 @@ func (v *screenViewer) enterFullscreen() {
 	win.SetForegroundWindow(v.views[0].mw.Handle())
 	win.SetFocus(v.views[0].canvas.Handle())
 	v.updateControlButtons()
+}
+
+// singleDisplayChoice returns the Work PC monitor chosen in Display when it
+// is one monitor that still exists, or "" for All monitors.
+func singleDisplayChoice(remotes []screenview.Display, chosen string) string {
+	if chosen == "" || chosen == screenview.DisplayAll || len(remotes) < 2 {
+		return ""
+	}
+	for _, remote := range remotes {
+		if strings.EqualFold(remote.ID, chosen) {
+			return remote.ID
+		}
+	}
+	return ""
+}
+
+// localMonitorFor returns the index of the local monitor that window
+// overlaps most, the first one when it overlaps none.
+func localMonitorFor(locals []screenview.Display, window walk.Rectangle) int {
+	best, bestArea := 0, 0
+	area := image.Rect(window.X, window.Y, window.X+window.Width, window.Y+window.Height)
+	for index, local := range locals {
+		overlap := area.Intersect(image.Rect(local.X, local.Y, local.X+local.Width, local.Y+local.Height))
+		if size := overlap.Dx() * overlap.Dy(); size > bestArea {
+			best, bestArea = index, size
+		}
+	}
+	return best
 }
 
 func (v *screenViewer) sharedDisplay() string {
@@ -578,6 +616,13 @@ func (v *screenViewer) showMonitorDialog() {
 type floatingBar struct {
 	mw                                                   *walk.MainWindow
 	live, control, cad, clipSync, sound, mic, fullscreen *uikit.IconButton
+	monitors                                             *uikit.IconButton
+	// dragging moves the bar: where the pointer and the bar were when the
+	// grip was pressed.
+	dragging   bool
+	dragCursor win.POINT
+	dragOrigin image.Point
+	grip       *walk.CustomWidget
 }
 
 func (v *screenViewer) openBar(owner *monitorView) {
@@ -585,7 +630,7 @@ func (v *screenViewer) openBar(owner *monitorView) {
 	tool := func(assign **uikit.IconButton, icon uikit.Icon, name, tooltip string, onClicked walk.EventHandler) Widget {
 		return uikit.ToolbarButton{AssignTo: assign, Icon: icon, Name: name, ToolTipText: tooltip, OnClicked: onClicked}
 	}
-	var grip *walk.Label
+	var grip *walk.CustomWidget
 	window := MainWindow{
 		AssignTo:   &bar.mw,
 		Title:      "DeskFerry controls",
@@ -594,16 +639,57 @@ func (v *screenViewer) openBar(owner *monitorView) {
 		Background: SolidColorBrush{Color: uikit.ColorDarkSurface},
 		Layout:     HBox{Margins: Margins{Left: uikit.Space4, Top: uikit.Space4, Right: uikit.Space8, Bottom: uikit.Space4}, Spacing: uikit.Space4},
 		Children: []Widget{
-			Label{
+			// The grip is a drawn control: a static label never receives the
+			// mouse, so dragging it did nothing.
+			CustomWidget{
 				AssignTo:    &grip,
-				Text:        "⋮⋮",
-				Font:        Font{Family: "Segoe UI", PointSize: 12, Bold: true},
-				TextColor:   uikit.ColorDarkTextSecondary,
+				MinSize:     Size{Width: 20, Height: uikit.ButtonHeight},
+				MaxSize:     Size{Width: 20, Height: uikit.ButtonHeight},
 				ToolTipText: "Drag to move the controls",
+				Paint: func(canvas *walk.Canvas, bounds walk.Rectangle) error {
+					// Fill with the bar's colour: a custom widget draws over
+					// the default light window background otherwise.
+					brush, err := walk.NewSolidColorBrush(uikit.ColorDarkSurface)
+					if err != nil {
+						return err
+					}
+					defer brush.Dispose()
+					if err := canvas.FillRectanglePixels(brush, grip.ClientBoundsPixels()); err != nil {
+						return err
+					}
+					font, err := walk.NewFont("Segoe UI", 12, walk.FontBold)
+					if err != nil {
+						return err
+					}
+					defer font.Dispose()
+					return canvas.DrawTextPixels("⋮⋮", font, uikit.ColorDarkTextSecondary, bounds, walk.TextCenter|walk.TextVCenter|walk.TextSingleLine)
+				},
+				// Dragging moves the bar with the pointer: Windows' own
+				// title-bar drag does not start on a window without one.
 				OnMouseDown: func(_, _ int, button walk.MouseButton) {
-					if button == walk.LeftButton {
+					if button != walk.LeftButton {
+						return
+					}
+					var cursor win.POINT
+					win.GetCursorPos(&cursor)
+					bounds := bar.mw.BoundsPixels()
+					bar.dragging, bar.dragCursor, bar.dragOrigin = true, cursor, image.Pt(bounds.X, bounds.Y)
+					win.SetCapture(grip.Handle())
+				},
+				OnMouseMove: func(_, _ int, _ walk.MouseButton) {
+					if !bar.dragging {
+						return
+					}
+					var cursor win.POINT
+					win.GetCursorPos(&cursor)
+					x := bar.dragOrigin.X + int(cursor.X-bar.dragCursor.X)
+					y := bar.dragOrigin.Y + int(cursor.Y-bar.dragCursor.Y)
+					win.SetWindowPos(bar.mw.Handle(), 0, int32(x), int32(y), 0, 0, win.SWP_NOSIZE|win.SWP_NOZORDER|win.SWP_NOACTIVATE)
+				},
+				OnMouseUp: func(_, _ int, button walk.MouseButton) {
+					if button == walk.LeftButton && bar.dragging {
+						bar.dragging = false
 						win.ReleaseCapture()
-						win.SendMessage(bar.mw.Handle(), wmNCLButtonDown, htCaption, 0)
 					}
 				},
 			},
@@ -616,7 +702,7 @@ func (v *screenViewer) openBar(owner *monitorView) {
 			tool(&bar.sound, uikit.IconSpeaker, "Sound", "", v.toggleSound),
 			tool(&bar.mic, uikit.IconMicrophoneOff, "Microphone", "", v.toggleMic),
 			uikit.ToolbarDivider{},
-			tool(nil, uikit.IconMonitors, "Monitors", toolbarTip("Monitors", "Choose what each of this PC's monitors shows in full screen.", ""), v.showMonitorDialog),
+			tool(&bar.monitors, uikit.IconMonitors, "Monitors", toolbarTip("Monitors", "Choose what each of this PC's monitors shows in full screen.", ""), v.showMonitorDialog),
 			tool(nil, uikit.IconCamera, "Save PNG", toolbarTip("Save PNG", "Save the current screen as a PNG image.", ""), v.savePNG),
 			tool(&bar.fullscreen, uikit.IconFullScreenExit, "Exit full screen", "", v.toggleFullscreen),
 		},
@@ -625,6 +711,8 @@ func (v *screenViewer) openBar(owner *monitorView) {
 		v.setStatus("Could not show the full-screen controls: " + err.Error())
 		return
 	}
+	grip.SetCursor(walk.CursorSizeAll())
+	bar.grip = grip
 	hwnd := bar.mw.Handle()
 	setWindowLongPtrSVW.Call(uintptr(hwnd), int32ToUintptr(gwlStyle), wsPopup|wsBorder|wsClipChildren)
 	exStyle, _, _ := getWindowLongPtrSVW.Call(uintptr(hwnd), int32ToUintptr(gwlExStyle))
@@ -649,6 +737,11 @@ func (v *screenViewer) openBar(owner *monitorView) {
 		}
 	})
 	v.bar = bar
+	if v.singleFullscreen {
+		// The Monitors choices apply to All monitors.
+		bar.monitors.SetEnabled(false)
+		bar.monitors.SetToolTipText("Monitors applies when Display shows all monitors.")
+	}
 	bar.mw.Show()
 	v.updateControlButtons()
 }

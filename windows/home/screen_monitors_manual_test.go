@@ -4,6 +4,12 @@ package homewindows
 
 import (
 	"image/png"
+	"unsafe"
+
+	"github.com/lxn/walk"
+	"github.com/lxn/win"
+	"golang.org/x/sys/windows"
+
 	"os"
 	"path/filepath"
 	"runtime"
@@ -16,8 +22,10 @@ import (
 // TestManualSplitAndFullscreen opens the viewer for a destination with
 // several monitors, splits it into monitor windows, then goes full screen
 // across this PC's monitors with the floating bar, saving a screenshot of
-// this PC after each step in DESKFERRY_MANUAL_MONITORS_DIR. It sends no
-// input. Set DESKFERRY_MANUAL_MONITORS_DESTINATION to a destination.
+// this PC after each step in DESKFERRY_MANUAL_MONITORS_DIR. It drags the
+// floating bar with this PC's real mouse, then shows one Work PC monitor full
+// screen on the monitor the window is on. Set
+// DESKFERRY_MANUAL_MONITORS_DESTINATION to a destination.
 func TestManualSplitAndFullscreen(t *testing.T) {
 	name := os.Getenv("DESKFERRY_MANUAL_MONITORS_DESTINATION")
 	dir := os.Getenv("DESKFERRY_MANUAL_MONITORS_DIR")
@@ -57,6 +65,7 @@ func TestManualSplitAndFullscreen(t *testing.T) {
 			t.Logf("  bar at %v", viewer.bar.mw.BoundsPixels())
 		}
 	}
+	var chosen, chosenBefore string
 	steps := []struct {
 		after time.Duration
 		do    func()
@@ -64,8 +73,45 @@ func TestManualSplitAndFullscreen(t *testing.T) {
 		{6 * time.Second, func() { describe("start"); viewer.setSplit(true) }},
 		{4 * time.Second, func() { describe("split"); shot("1-split.png"); viewer.setSplit(false) }},
 		{2 * time.Second, func() { describe("unsplit"); viewer.enterFullscreen() }},
-		{4 * time.Second, func() { describe("full screen"); shot("2-fullscreen.png"); viewer.exitFullscreen() }},
-		{2 * time.Second, func() { describe("after"); viewer.mw.Close() }},
+		{4 * time.Second, func() { describe("full screen"); shot("2-fullscreen.png") }},
+		{100 * time.Millisecond, func() { dragBar(t, viewer) }},
+		{2 * time.Second, func() { describe("bar dragged"); viewer.exitFullscreen() }},
+		{2 * time.Second, func() {
+			describe("after")
+			// One monitor chosen in Display fills the monitor the window is on.
+			remotes := viewer.workDisplays()
+			locals := screenview.LocalDisplays()
+			if len(remotes) < 2 || len(locals) < 2 {
+				t.Log("single-display full screen needs two monitors on each PC")
+				return
+			}
+			chosenBefore = loadViewerDisplay(viewer.cfg.SelectedDestination)
+			chosen = remotes[1].ID
+			_ = saveViewerDisplay(viewer.cfg.SelectedDestination, chosen)
+			go viewer.sendDisplay(viewer.liveClient(), chosen)
+			last := locals[len(locals)-1]
+			_ = viewer.mw.SetBoundsPixels(walk.Rectangle{X: last.X + 100, Y: last.Y + 100, Width: 900, Height: 600})
+		}},
+		{3 * time.Second, func() {
+			if chosen == "" {
+				return
+			}
+			viewer.enterFullscreen()
+		}},
+		{3 * time.Second, func() {
+			if chosen == "" {
+				return
+			}
+			describe("single display")
+			shot("3-single.png")
+			last := screenview.LocalDisplays()[len(screenview.LocalDisplays())-1]
+			if len(viewer.views) != 1 || viewer.views[0].displayID != chosen || viewer.views[0].mw.BoundsPixels().X != last.X {
+				t.Errorf("single-display full screen should show %s alone on %s", chosen, last.Name)
+			}
+			viewer.exitFullscreen()
+			_ = saveViewerDisplay(viewer.cfg.SelectedDestination, chosenBefore)
+		}},
+		{2 * time.Second, func() { viewer.mw.Close() }},
 	}
 	var at time.Duration
 	for _, step := range steps {
@@ -74,4 +120,61 @@ func TestManualSplitAndFullscreen(t *testing.T) {
 		time.AfterFunc(at, func() { viewer.mw.Synchronize(do) })
 	}
 	viewer.mw.Run()
+}
+
+// dragBar drags the floating bar's grip 200 pixels to the right with the
+// real mouse, as a person would, and logs where the bar went.
+func dragBar(t *testing.T, viewer *screenViewer) {
+	if viewer.bar == nil {
+		t.Error("no floating bar")
+		return
+	}
+	before := viewer.bar.mw.BoundsPixels()
+	x, y := int32(before.X+14), int32(before.Y+before.Height/2)
+	win.SetCursorPos(x, y)
+	click := func(flags uint32) {
+		input := win.MOUSE_INPUT{Type: win.INPUT_MOUSE, Mi: win.MOUSEINPUT{DwFlags: flags}}
+		win.SendInput(1, unsafe.Pointer(&input), int32(unsafe.Sizeof(input)))
+	}
+	go func() {
+		// The UI thread must be free to answer WM_SETCURSOR.
+		win.SetCursorPos(x, y)
+		time.Sleep(200 * time.Millisecond)
+		var at win.POINT
+		if win.GetCursorPos(&at); at.X != x || at.Y != y {
+			t.Logf("other input moved the pointer to (%d,%d); the drag is not checked", at.X, at.Y)
+			return
+		}
+		type cursorInfo struct {
+			Size, Flags uint32
+			Cursor      win.HCURSOR
+			X, Y        int32
+		}
+		info := cursorInfo{Size: uint32(unsafe.Sizeof(cursorInfo{}))}
+		windows.NewLazySystemDLL("user32.dll").NewProc("GetCursorInfo").Call(uintptr(unsafe.Pointer(&info)))
+		if sizeAll := win.LoadCursor(0, win.MAKEINTRESOURCE(win.IDC_SIZEALL)); info.Cursor != sizeAll {
+			t.Errorf("cursor over the grip is %#x, not the move cursor %#x", info.Cursor, sizeAll)
+		}
+		click(win.MOUSEEVENTF_LEFTDOWN)
+		for step := int32(1); step <= 20; step++ {
+			time.Sleep(15 * time.Millisecond)
+			win.SetCursorPos(x+step*10, y)
+		}
+		time.Sleep(50 * time.Millisecond)
+		moved := false
+		if win.GetCursorPos(&at); at.X != x+200 || at.Y != y {
+			moved = true
+		}
+		click(win.MOUSEEVENTF_LEFTUP)
+		time.Sleep(200 * time.Millisecond)
+		viewer.mw.Synchronize(func() {
+			after := viewer.bar.mw.BoundsPixels()
+			t.Logf("bar dragged from %v to %v", before, after)
+			if moved {
+				t.Logf("other input moved the pointer during the drag; not checked")
+			} else if after.X-before.X < 150 {
+				t.Errorf("the bar did not follow the drag: %v -> %v", before, after)
+			}
+		})
+	}()
 }

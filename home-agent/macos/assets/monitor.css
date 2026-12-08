@@ -29,7 +29,7 @@ canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
   background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
   box-shadow: 0 12px 32px rgba(0, 0, 0, .5);
 }
-.float-bar .grip { padding: 0 6px; font-size: 16px; color: var(--text-secondary); cursor: grab; user-select: none; touch-action: none; }
+.float-bar .grip { padding: 0 6px; font-size: 16px; color: var(--text-secondary); cursor: move; user-select: none; touch-action: none; }
 .float-bar button {
   height: 30px; padding: 0 10px; font: 500 13px/1 var(--font); color: var(--text);
   background: transparent; border: 1px solid transparent; border-radius: 6px; cursor: pointer;

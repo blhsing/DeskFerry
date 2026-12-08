@@ -69,7 +69,7 @@ body {
 .ico { width: 16px; height: 16px; flex: none; }
 
 /* Split windows and full screen across screens (monitors.js) */
-.grip { display: none; padding: 0 6px; font-size: 16px; color: var(--text-secondary); cursor: grab; user-select: none; touch-action: none; flex: none; }
+.grip { display: none; padding: 0 6px; font-size: 16px; color: var(--text-secondary); cursor: move; user-select: none; touch-action: none; flex: none; }
 body.fs .grip { display: inline-block; }
 body.fs .bar {
   position: fixed; z-index: 30; max-width: calc(100vw - 24px);

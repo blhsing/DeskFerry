@@ -84,3 +84,37 @@ func TestBarStartsAtTopCentre(t *testing.T) {
 		t.Fatalf("bar at %d,%d", x, y)
 	}
 }
+
+func TestSingleDisplayChoice(t *testing.T) {
+	remotes := []screenview.Display{{ID: `\.\DISPLAY1`}, {ID: `\.\DISPLAY2`}}
+	for _, test := range []struct{ chosen, want string }{
+		{screenview.DisplayAll, ""},
+		{"", ""},
+		{`\.\display2`, `\.\DISPLAY2`},
+		{`\.\DISPLAY9`, ""},
+	} {
+		if got := singleDisplayChoice(remotes, test.chosen); got != test.want {
+			t.Errorf("singleDisplayChoice(%q) = %q, want %q", test.chosen, got, test.want)
+		}
+	}
+	if got := singleDisplayChoice(remotes[:1], `\.\DISPLAY1`); got != "" {
+		t.Errorf("one Work PC monitor: got %q, want All monitors", got)
+	}
+}
+
+func TestLocalMonitorFor(t *testing.T) {
+	locals := []screenview.Display{{X: 0, Y: 0, Width: 1920, Height: 1080}, {X: 1920, Y: 0, Width: 1920, Height: 1080}}
+	for _, test := range []struct {
+		window walk.Rectangle
+		want   int
+	}{
+		{walk.Rectangle{X: 100, Y: 100, Width: 800, Height: 600}, 0},
+		{walk.Rectangle{X: 1700, Y: 100, Width: 800, Height: 600}, 1},
+		{walk.Rectangle{X: 1200, Y: 100, Width: 800, Height: 600}, 0},
+		{walk.Rectangle{X: -5000, Y: 100, Width: 800, Height: 600}, 0},
+	} {
+		if got := localMonitorFor(locals, test.window); got != test.want {
+			t.Errorf("localMonitorFor(%v) = %d, want %d", test.window, got, test.want)
+		}
+	}
+}

@@ -177,7 +177,11 @@
     async function toggleFullscreen() {
       if (mapped) { exitMapped(); return; }
       if (plainFull || api.fullscreenElement()) { await api.exitFullscreen(); return; }
+      // One Work PC monitor chosen in Display fills the screen this window is
+      // on; the Monitors choices are for All monitors.
+      const chosen = split ? (restoreShare || 'all') : currentView();
       if (split) toggleSplit();
+      if (chosen !== 'all' && displays().length > 1) { await api.enterFullscreen(); return; }
       const details = await screenDetails();
       const screens = details ? orderedScreens(details.screens) : [];
       if (screens.length < 2) { await api.enterFullscreen(); return; }

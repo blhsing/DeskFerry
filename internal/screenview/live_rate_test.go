@@ -486,22 +486,59 @@ func TestStillAreasAreRefinedWhileAClockTicks(t *testing.T) {
 	}
 }
 
-// TestControllerKeepsVideoAboveALowMinFPS: with Min fps 15 and video at 18
-// fps over the whole screen, a JPEG level cannot keep up, so the controller
-// must not try one just because 18 is above 15.
-func TestControllerKeepsVideoAboveALowMinFPS(t *testing.T) {
+// TestControllerLeavesVideoWithFrameRateToSpare: with Min fps 15 and video at
+// 18 fps over the whole screen, a lighter level is tried after five windows
+// to spare. When it cannot keep up, video comes back and the next try waits
+// longer each time, up to maximumCooldown; when it can, it stays.
+func TestControllerLeavesVideoWithFrameRateToSpare(t *testing.T) {
 	c := newFPSController([]string{FeatureH264}, true, nil)
 	c.setTarget(15)
 	video := c.maxLevel
 	c.setLevel(video, "test")
 	c.keptTiles[video] = 1200
 	now := time.Now()
-	for range 120 {
-		now = now.Add(time.Second)
-		c.decide(now, 18, false, true, 18, 1100)
-		if c.level != video {
-			t.Fatalf("tried level %d although the whole screen still moves", c.level)
+	second := func() time.Time { now = now.Add(time.Second); return now }
+	var tries []time.Time
+	for range 600 {
+		if c.level == video {
+			c.decide(second(), 18, false, true, 18, 1100)
+			if c.level == video-1 {
+				tries = append(tries, now)
+			}
+			continue
 		}
+		// JPEG cannot keep the whole screen moving.
+		c.decide(second(), 4, true, true, 4, 1100)
+	}
+	if len(tries) < 3 {
+		t.Fatalf("tried a lighter level %d times in 10 minutes, want several", len(tries))
+	}
+	if c.level != video {
+		t.Fatalf("level = %d after failed tries, want video (%d)", c.level, video)
+	}
+	for index := 2; index < len(tries); index++ {
+		if gap := tries[index].Sub(tries[index-1]); gap < tries[index-1].Sub(tries[index-2]) && gap < maximumCooldown {
+			t.Fatalf("tries %v apart after %v: the wait did not grow", gap, tries[index-1].Sub(tries[index-2]))
+		}
+	}
+	if last := tries[len(tries)-1].Sub(tries[len(tries)-2]); last > maximumCooldown+2*headroomWindows*time.Second {
+		t.Fatalf("tries %v apart, want at most about %v", last, maximumCooldown)
+	}
+	// The link recovered: the lighter level keeps the frame rate and stays.
+	c = newFPSController([]string{FeatureH264}, true, nil)
+	c.setTarget(15)
+	c.setLevel(video, "test")
+	c.keptTiles[video] = 1200
+	for range headroomWindows {
+		c.decide(second(), 18, false, true, 18, 1100)
+	}
+	if c.level != video-1 {
+		t.Fatalf("level = %d with frame rate to spare, want a trial of %d", c.level, video-1)
+	}
+	c.decide(second(), 18, false, true, 18, 1100) // warmup
+	c.decide(second(), 20, false, true, 20, 1100)
+	if c.level != video-1 || c.trial != nil {
+		t.Fatalf("lighter level was not kept (level %d)", c.level)
 	}
 }
 

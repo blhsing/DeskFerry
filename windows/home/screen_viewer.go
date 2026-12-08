@@ -64,13 +64,16 @@ type screenViewer struct {
 	// the other monitor windows, split and mapped say whether they are split
 	// windows or full screen across this PC's monitors, and bar is the
 	// floating control bar in full screen.
-	mainDisplay  string
-	views        []*monitorView
-	split        bool
-	mapped       bool
-	bar          *floatingBar
-	splitButton  *uikit.IconButton
-	restoreShare string // the shared display to go back to after split or full screen
+	mainDisplay string
+	views       []*monitorView
+	split       bool
+	// singleFullscreen: full screen shows the one monitor chosen in
+	// Display on the monitor the window was on.
+	singleFullscreen bool
+	mapped           bool
+	bar              *floatingBar
+	splitButton      *uikit.IconButton
+	restoreShare     string // the shared display to go back to after split or full screen
 
 	mu                   sync.Mutex
 	cancel               context.CancelFunc
