@@ -43,6 +43,10 @@ final class LiveScreenProtocol {
     static final byte REC_AUDIO = 0x14;
     /** Client to Work: 16-bit little-endian mono PCM at 16 kHz for the remote microphone. */
     static final byte REC_MIC = 0x15;
+    /** Clipboard channel, either direction: part of a copy, the copy's 4-byte id then data. */
+    static final byte REC_CLIPBOARD = 0x16;
+    /** Work to client: adaptive audio, tag(1) stream(2) position(8) data, for clients that sent audio_codecs. */
+    static final byte REC_AUDIO_TAGGED = 0x17;
     static final byte REC_JSON = 0x20;
     static final byte REC_PING = 0x7E;
     static final byte REC_PONG = 0x7F;
@@ -61,6 +65,12 @@ final class LiveScreenProtocol {
     /** Hello capabilities: the Work PC streams its sound, or has a virtual microphone. */
     static final String CAPABILITY_AUDIO = "audio";
     static final String CAPABILITY_MIC = "mic";
+    /** Request audio_codecs entries: the formats the client decodes, for adaptive audio. */
+    static final String AUDIO_CODEC_FLAC = "flac";
+    static final String AUDIO_CODEC_AAC = "aac";
+    /** Request feature and hello capability: the clipboard channel (the hello then carries clipboard_token). */
+    static final String FEATURE_CLIPBOARD_SYNC = "clipboard_sync";
+    static final String CAPABILITY_CLIPBOARD_SYNC = "clipboard_sync";
     /** Flag of an encoding-4 rect's first data byte: a new H.264 stream starts with this unit. */
     static final int VIDEO_STREAM_START = 1;
 

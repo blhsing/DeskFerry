@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"deskferry/internal/screenview"
@@ -116,6 +117,99 @@ func (s *macScreenSocket) forwardAudio(adts []byte) {
 	case s.send <- pageMessage{binary: true, data: encodePageAudio(adts)}:
 	default:
 	}
+}
+
+// setAudioCodecs records the tier formats the page reported it decodes;
+// they apply from the next screen session.
+func (s *macScreenSocket) setAudioCodecs(codecs []string) {
+	s.mu.Lock()
+	s.audioCodecs = pageAudioCodecs(codecs)
+	s.mu.Unlock()
+}
+
+// pageAudioCodecs keeps the known formats a page listed, once each.
+func pageAudioCodecs(codecs []string) []string {
+	var out []string
+	for _, codec := range codecs {
+		if (codec == screenview.AudioCodecFLAC || codec == screenview.AudioCodecAAC) && !slices.Contains(out, codec) {
+			out = append(out, codec)
+		}
+	}
+	return out
+}
+
+// audioQualities lists the sound quality choices for a page that decodes
+// codecs: adaptive, then each tier it can decode, best first; none without
+// adaptive audio.
+func audioQualities(codecs []string) []string {
+	if len(codecs) == 0 {
+		return []string{}
+	}
+	out := []string{screenview.AudioQualityAdaptive}
+	for _, tier := range screenview.AudioTiers {
+		if slices.Contains(codecs, tier.Codec) {
+			out = append(out, tier.Name)
+		}
+	}
+	return out
+}
+
+// setAudioQuality records the page's sound quality choice and applies it to
+// an adaptive session; later sessions apply it when they start.
+func (s *macScreenSocket) setAudioQuality(ctx context.Context, client *screenview.LiveClient, tier string) {
+	if tier == "" {
+		tier = screenview.AudioQualityAdaptive
+	}
+	s.mu.Lock()
+	changed := tier != s.audioQuality
+	s.audioQuality = tier
+	adaptive := client != nil && s.client == client && s.sessionAdaptive
+	s.mu.Unlock()
+	if !changed || !adaptive {
+		s.pushState()
+		return
+	}
+	go func() {
+		callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if err := client.SetAudioQuality(callCtx, tier); err != nil && s.currentClient() == client {
+			s.failFor("audio_quality", err)
+		}
+		s.pushState()
+	}()
+}
+
+// audioRecordHandler returns the session's OnAudioRecord: adaptive audio
+// only when the page decodes some tier formats.
+func (s *macScreenSocket) audioRecordHandler(codecs []string) func([]byte) {
+	if len(codecs) == 0 {
+		return nil
+	}
+	return s.forwardAudioRecord
+}
+
+// forwardAudioRecord relays one tagged audio record to the page; like
+// forwardAudio it never blocks and drops what the page cannot take.
+func (s *macScreenSocket) forwardAudioRecord(record []byte) {
+	s.mu.Lock()
+	off := s.soundOff
+	s.mu.Unlock()
+	if off || len(record) < screenview.AudioRecordHeader || len(s.send) >= pageAudioBacklog {
+		return
+	}
+	select {
+	case s.send <- pageMessage{binary: true, data: encodePageAudioRecord(record)}:
+	default:
+	}
+}
+
+// encodePageAudioRecord frames a tagged audio record as a pageAudioRecord
+// message.
+func encodePageAudioRecord(record []byte) []byte {
+	data := make([]byte, 1+len(record))
+	data[0] = pageAudioRecord
+	copy(data[1:], record)
+	return data
 }
 
 // encodePageAudio frames ADTS AAC data as a pageAudio message.

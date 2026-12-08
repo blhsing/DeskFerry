@@ -19,6 +19,8 @@ final class HomePrefs {
     static final String PREF_LOG_RETENTION_DAYS = "log_retention_days";
     static final String PREF_DESTINATIONS = "destinations";
     static final String PREF_SELECTED_DESTINATION = "selected_destination";
+    /** The screen viewer syncs the clipboard both ways while in control; on by default. */
+    static final String PREF_CLIPBOARD_SYNC = "clipboard_sync";
     static final int DEFAULT_LOCAL_PORT = 3389;
 	static final int DEFAULT_LOCAL_SMB_PORT = 1445;
     static final int DEFAULT_LOG_RETENTION_DAYS = 7;
@@ -44,6 +46,27 @@ final class HomePrefs {
 
     static int loadLogRetentionDays(Context context) {
         return sanitizeLogRetentionDays(prefs(context).getInt(PREF_LOG_RETENTION_DAYS, DEFAULT_LOG_RETENTION_DAYS));
+    }
+
+    /** The screen viewer's "Sound quality" for a destination: "adaptive" (default) or a tier name. */
+    static String loadAudioQuality(Context context, String destination) {
+        return prefs(context).getString(audioQualityKey(destination), AudioQuality.ADAPTIVE);
+    }
+
+    static void saveAudioQuality(Context context, String destination, String tier) {
+        prefs(context).edit().putString(audioQualityKey(destination), tier).apply();
+    }
+
+    static String audioQualityKey(String destination) {
+        return "audio_quality:" + (destination == null ? "" : destination.trim().toLowerCase(java.util.Locale.ROOT));
+    }
+
+    static boolean loadClipboardSync(Context context) {
+        return prefs(context).getBoolean(PREF_CLIPBOARD_SYNC, true);
+    }
+
+    static void saveClipboardSync(Context context, boolean enabled) {
+        prefs(context).edit().putBoolean(PREF_CLIPBOARD_SYNC, enabled).apply();
     }
 
     static void save(Context context, String relayUrl, int port, String proxy) {

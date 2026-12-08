@@ -13,8 +13,9 @@
 
 const MSG_FRAME_START = 0x01, MSG_RECT = 0x02, MSG_FRAME_END = 0x03;
 // Audio: 0x04 carries the Work PC's sound (ADTS AAC) to the page; 0x05
-// carries this Mac's microphone (16-bit little-endian mono PCM) to the agent.
-const MSG_AUDIO = 0x04, MSG_MIC = 0x05;
+// carries this Mac's microphone (16-bit little-endian mono PCM) to the agent;
+// 0x06 carries one tagged audio record (adaptive audio, see audio_tiers.js).
+const MSG_AUDIO = 0x04, MSG_MIC = 0x05, MSG_AUDIO_RECORD = 0x06;
 const ENC_SOLID = 0, ENC_PNG = 1, ENC_JPEG = 2;
 const MAX_CANVAS_SIDE = 16384;
 
@@ -37,6 +38,9 @@ function parseBinaryMessage(data) {
     case MSG_AUDIO:
       if (bytes.length < 2) return null;
       return { kind: 'audio', data: bytes.subarray(1) };
+    case MSG_AUDIO_RECORD:
+      if (bytes.length < 12) return null;
+      return { kind: 'audio_record', data: bytes.subarray(1) };
     default:
       return null;
   }
@@ -301,6 +305,7 @@ function splitAdts(data) {
       channels: ((b2 & 1) << 2) | (b3 >> 6),
       blocks: (bytes[offset + 6] & 3) + 1,
       payload: bytes.subarray(offset + headerLength, offset + frameLength),
+      frame: bytes.subarray(offset, offset + frameLength),
     });
     offset += frameLength;
   }
@@ -422,7 +427,6 @@ function initViewer() {
 
   // Remote cursor.
   const cursor = { x: 0, y: 0, hotX: 0, hotY: 0, visible: false, shapeId: null, shapes: new Map() };
-  let clipboardWait = null;
 
   // ------------------------------------------------------------- notices
 
@@ -470,7 +474,15 @@ function initViewer() {
       socketUp = true; everConnected = true; attempt = 0;
       generation++; frame = null; state = null;
       send({ type: 'sound', enable: soundOn() });
-      if (wantLive) startLive();
+      send({ type: 'clipboard_sync', enable: clipSync });
+      // The audio formats this browser decodes decide whether the Work PC
+      // sends adaptive audio, so they go before the session starts.
+      audioCodecsReady.then(codecs => {
+        if (ws !== socket) return;
+        send({ type: 'audio_codecs', codecs });
+        if (wantLive) startLive();
+        render();
+      });
       render();
     };
     socket.onmessage = event => {
@@ -485,7 +497,7 @@ function initViewer() {
       clearInput();
       stopMic(false, '');
       closeAudioDecoder();
-      failClipboard('The connection to DeskFerry Home was lost.');
+      showClipStatus('', '');
       scheduleReconnect();
       render();
     };
@@ -553,7 +565,8 @@ function initViewer() {
     switch (message.type) {
       case 'state': onState(message); break;
       case 'cursor': onCursor(message); break;
-      case 'clipboard': onClipboard(message); break;
+      case 'clipboard_progress': showClipStatus(String(message.text || ''), ''); break;
+      case 'clipboard_copied': onClipboardCopied(message); break;
       case 'error': onError(message); break;
     }
   }
@@ -563,6 +576,9 @@ function initViewer() {
     state = next; stateAt = performance.now();
     const phase = next.phase;
     if (phase === 'connecting' || phase === 'live' || phase === 'legacy' || phase === 'error') clearStartPending();
+    // A new session numbers its audio streams from the start again.
+    if (phase !== 'live') closeTierReceiver();
+    syncSoundQuality();
 
     if (control.want) {
       if (phase === 'legacy') {
@@ -591,10 +607,17 @@ function initViewer() {
 
   function onError(message) {
     const raw = String(message.error || '');
-    if (message.for === 'mic' || message.for === 'sound') {
+    if (message.for === 'mic' || message.for === 'sound' || message.for === 'audio_quality') {
       // Audio errors leave control and the clipboard alone.
       if (message.for === 'mic') stopMic(false, '');
       notice(friendlyError(raw), 'danger');
+      render();
+      return;
+    }
+    if (message.for === 'clipboard' || message.for === 'clipboard_sync' || message.for === 'clipboard_unavailable') {
+      // Clipboard sync runs beside the screen session: its errors leave
+      // control alone.
+      onClipboardError(message);
       render();
       return;
     }
@@ -605,7 +628,6 @@ function initViewer() {
       stopMic(true, '');
       clearInput();
     }
-    if (code !== 'human_active') failClipboard('');
     notice(friendlyError(raw), 'danger');
     render();
   }
@@ -618,6 +640,8 @@ function initViewer() {
     bytesIn += data.byteLength;
     if (message.kind === 'audio') {
       onAudio(message.data);
+    } else if (message.kind === 'audio_record') {
+      onAudioRecord(message.data);
     } else if (message.kind === 'start') {
       frame = { seq: message.seq, width: message.width, height: message.height, keyframe: message.keyframe, rects: [] };
     } else if (message.kind === 'rect') {
@@ -777,7 +801,182 @@ function initViewer() {
       try { audioDecoder.close(); } catch (error) { /* already closed */ }
     }
     audioDecoder = null; audioConfig = ''; playhead = 0;
+    closeTierReceiver();
   }
+
+  // Adaptive audio: when this browser decodes the Work PC's FLAC and every
+  // AAC tier, the Work PC picks the sound's quality from the connection and
+  // sends tagged records (0x06). DeskFerryAudioTiers.AudioReceiver decodes
+  // each stream, lines up and crossfades tier switches, and hands 48 kHz
+  // stereo to playPcm, which schedules it like the fixed AAC stream.
+  const Tiers = typeof window !== 'undefined' ? window.DeskFerryAudioTiers : undefined;
+  const NO_CODECS = { codecs: [], aacMode: '' };
+  const audioProbe = soundSupported && Tiers ? Tiers.probeAudioCodecs(AudioDecoder).catch(() => NO_CODECS) : Promise.resolve(NO_CODECS);
+  let aacMode = '', tierReceiver = null;
+  audioProbe.then(result => { aacMode = result.aacMode; });
+  // A slow probe must not hold the screen up: after 2 s the fixed AAC
+  // stream is used for this session.
+  const audioCodecsReady = Promise.race([audioProbe, new Promise(resolve => setTimeout(() => resolve(NO_CODECS), 2000))])
+    .then(result => result.codecs.slice());
+
+  function closeTierReceiver() {
+    if (tierReceiver) tierReceiver.close();
+    tierReceiver = null;
+  }
+
+  // flacConfig reads the rate and channels from a "fLaC" + STREAMINFO record.
+  function flacConfig(data) {
+    if (data.length < 22 || data[0] !== 0x66 || data[1] !== 0x4C || data[2] !== 0x61 || data[3] !== 0x43) return null;
+    const rate = (data[18] << 12) | (data[19] << 4) | (data[20] >> 4);
+    return { codec: 'flac', sampleRate: rate || 48000, numberOfChannels: ((data[20] >> 1) & 7) + 1, description: data.slice() };
+  }
+
+  // audioToOutput copies decoded audio (first two channels) and converts it
+  // to interleaved 48 kHz stereo.
+  function audioToOutput(audio) {
+    const frames = audio.numberOfFrames, channels = Math.min(2, audio.numberOfChannels);
+    const planes = [];
+    for (let channel = 0; channel < channels; channel++) {
+      const plane = new Float32Array(frames);
+      audio.copyTo(plane, { planeIndex: channel, format: 'f32-planar' });
+      planes.push(plane);
+    }
+    return Tiers.resampleToOutput(planes, audio.sampleRate);
+  }
+
+  // openTierDecoder opens one stream's WebCodecs decoder from its first
+  // record: a FLAC config, or ADTS AAC (configured from the frame headers;
+  // headers stripped with an AudioSpecificConfig, or kept, as the probe
+  // found the browser wants). A FLAC stream joined without its config
+  // cannot be decoded; it waits for the next stream.
+  function openTierDecoder(tag, data, deliver) {
+    let decoder = null, configured = '';
+    const make = () => new AudioDecoder({
+      output: audio => {
+        let pcm = null;
+        try { pcm = audioToOutput(audio); } catch (error) { pcm = new Float32Array(0); } finally { audio.close(); }
+        deliver(pcm);
+      },
+      error: () => deliver(null),
+    });
+    if (tag === Tiers.TAG_FLAC_CONFIG) {
+      const config = flacConfig(data);
+      if (!config) return null;
+      decoder = make();
+      decoder.configure(config);
+      configured = 'flac';
+    } else if (tag !== Tiers.TAG_AAC || !aacMode) {
+      return null;
+    }
+    return {
+      decode(recordTag, recordData, position) {
+        const timestamp = Math.round(position * 1e6 / 48000);
+        if (recordTag === Tiers.TAG_FLAC) {
+          // A decoder that falls behind drops sound rather than delaying it.
+          if (configured !== 'flac' || decoder.decodeQueueSize > 8) return;
+          decoder.decode(new EncodedAudioChunk({ type: 'key', timestamp, data: recordData }));
+          return;
+        }
+        if (recordTag !== Tiers.TAG_AAC) return;
+        let offset = 0;
+        for (const frame of splitAdts(recordData)) {
+          if (frame.blocks !== 1 || frame.channels < 1) continue;
+          const key = frame.objectType + '/' + frame.sampleRate + '/' + frame.channels;
+          if (configured !== key) {
+            if (decoder) { try { decoder.close(); } catch (error) { /* already closed */ } }
+            decoder = make();
+            const config = { codec: 'mp4a.40.2', sampleRate: frame.sampleRate, numberOfChannels: frame.channels };
+            if (aacMode === 'raw') config.description = adtsAudioSpecificConfig(frame);
+            decoder.configure(config);
+            configured = key;
+          }
+          if (decoder.decodeQueueSize <= 8) {
+            decoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: timestamp + offset, data: aacMode === 'raw' ? frame.payload : frame.frame }));
+          }
+          offset += Math.round(AAC_FRAME_SAMPLES * 1e6 / frame.sampleRate);
+        }
+      },
+      close() {
+        if (decoder) { try { decoder.close(); } catch (error) { /* already closed */ } }
+        decoder = null;
+      },
+    };
+  }
+
+  function onAudioRecord(data) {
+    if (!soundOn() || !Tiers) return;
+    if (!tierReceiver) tierReceiver = new Tiers.AudioReceiver(openTierDecoder, playPcm);
+    tierReceiver.add(data);
+  }
+
+  // playPcm schedules interleaved 48 kHz stereo on the AudioContext, with
+  // the same latency gate as the fixed AAC stream (scheduleAudio).
+  function playPcm(samples) {
+    const context = soundOn() ? ensureAudioContext() : null;
+    if (!context || !samples.length) return;
+    if (context.state !== 'running') {
+      if (!soundHintShown) { soundHintShown = true; notice('Click the screen to hear the Work PC.', 'info'); }
+      return;
+    }
+    try {
+      const frames = samples.length / 2;
+      const buffer = context.createBuffer(2, frames, 48000);
+      const left = new Float32Array(frames), right = new Float32Array(frames);
+      for (let i = 0; i < frames; i++) { left[i] = samples[2 * i]; right[i] = samples[2 * i + 1]; }
+      buffer.copyToChannel(left, 0);
+      buffer.copyToChannel(right, 1);
+      const plan = scheduleAudio(context.currentTime, playhead, buffer.duration);
+      playhead = plan.playhead;
+      if (plan.drop) return;
+      const source = context.createBufferSource();
+      source.buffer = buffer;
+      source.connect(context.destination);
+      source.start(plan.start);
+    } catch (error) {
+      // An unplayable chunk is skipped.
+    }
+  }
+
+  // Sound quality: "Adaptive" follows the connection, or one tier is kept.
+  // Remembered per destination in this browser and sent again for each
+  // socket and destination; the agent applies it at every session start.
+  const QUALITY_PREFIX = 'deskferry.screen.soundQuality.';
+  const qualitySelect = $('soundQuality');
+  let qualitySent = null;
+  function qualityKey() { return QUALITY_PREFIX + String((state && state.destination) || ''); }
+  function qualityOptions() { return state && Array.isArray(state.audio_qualities) ? state.audio_qualities.map(String) : []; }
+  function savedQuality(options) {
+    let value = 'adaptive';
+    try { value = localStorage.getItem(qualityKey()) || 'adaptive'; } catch (error) { /* storage is unavailable */ }
+    return options.includes(value) ? value : 'adaptive';
+  }
+  function sendQuality(tier) {
+    qualitySent = { generation, key: qualityKey(), tier };
+    send({ type: 'audio_quality', tier });
+  }
+  function syncSoundQuality() {
+    const options = qualityOptions();
+    const signature = options.join('|');
+    if (qualitySelect.dataset.options !== signature) {
+      qualitySelect.replaceChildren(...(options.length ? options : ['adaptive']).map(name => {
+        const option = document.createElement('option');
+        option.value = name;
+        option.textContent = name === 'adaptive' ? 'Adaptive' : name;
+        return option;
+      }));
+      qualitySelect.dataset.options = signature;
+    }
+    qualitySelect.disabled = !options.length;
+    if (!options.length) return;
+    const want = savedQuality(options);
+    if (qualitySelect.value !== want && document.activeElement !== qualitySelect) qualitySelect.value = want;
+    if (!qualitySent || qualitySent.generation !== generation || qualitySent.key !== qualityKey() || qualitySent.tier !== want) sendQuality(want);
+  }
+  qualitySelect.addEventListener('change', () => {
+    const tier = qualitySelect.value;
+    try { localStorage.setItem(qualityKey(), tier); } catch (error) { /* storage is unavailable */ }
+    sendQuality(tier);
+  });
 
   function onAudio(data) {
     if (!soundOn()) return;
@@ -1327,62 +1526,65 @@ function initViewer() {
 
   // ----------------------------------------------------------- clipboard
 
-  async function sendClipboard() {
-    let text;
-    try { text = await navigator.clipboard.readText(); }
-    catch (error) { notice('This page could not read the clipboard. Allow clipboard access and try again.', 'danger'); return; }
-    if (!text) { notice('The clipboard has no text to send.', 'warning'); return; }
-    if (new TextEncoder().encode(text).length > 900000) { notice('The clipboard text is too large to send.', 'danger'); return; }
-    if (send({ type: 'clipboard_set', text })) notice('Clipboard sent to the Work PC (' + text.length.toLocaleString('en-US') + ' characters).', 'success');
-    else notice('Not connected to DeskFerry Home.', 'danger');
+  // Sync clipboard: while you control the Work PC, DeskFerry Home copies both
+  // ways on a channel of its own — what you copy on this Mac goes to the Work
+  // PC, and what is copied there is put on this Mac's clipboard, without this
+  // page needing focus. Remembered in this browser for later sessions.
+  const CLIP_SYNC_SETTING = 'deskferry.screen.clipboardSync';
+  const CLIP_SYNC_HELP = 'Copies both ways while you control the Work PC: what you copy here goes to the Work PC, and what is copied there comes here. Text, images, files and Excel cells.';
+  let clipSync = true, clipUnavailable = '', clipStatusTimer = 0;
+  try { clipSync = localStorage.getItem(CLIP_SYNC_SETTING) !== '0'; } catch (error) { /* storage is unavailable */ }
+
+  function clipSyncBlockReason() {
+    const phase = phaseNow();
+    if (!socketUp) return 'Not connected to DeskFerry Home.';
+    if (phase === 'legacy' || (phase === 'live' && state.clipboard_sync !== true)) return 'This Work PC cannot sync its clipboard. Update DeskFerry on the Work PC.';
+    if (!isControlling()) return 'Take control to sync the clipboard. ' + CLIP_SYNC_HELP;
+    return '';
   }
 
-  function failClipboard(message) {
-    if (!clipboardWait) return;
-    const wait = clipboardWait; clipboardWait = null;
-    clearTimeout(wait.timer);
-    wait.failure = message || '';    // '' = the failure was already shown
-    wait.reject(new Error(message || 'clipboard request failed'));
+  function setClipSync(on) {
+    clipSync = on;
+    try { localStorage.setItem(CLIP_SYNC_SETTING, on ? '1' : '0'); } catch (error) { /* storage is unavailable */ }
+    send({ type: 'clipboard_sync', enable: on });
+    if (!on) showClipStatus('', '');
+    notice(on ? 'Clipboard sync is on: copies go both ways while you control the Work PC.' : 'Clipboard sync is off.', 'info');
+    render();
   }
 
-  function onClipboard(message) {
-    if (!clipboardWait) return;
-    const text = typeof message.text === 'string' ? message.text : '';
-    if (!text) { failClipboard('The Work PC clipboard has no text.'); return; }
-    const wait = clipboardWait; clipboardWait = null;
-    clearTimeout(wait.timer);
-    wait.text = text;
-    wait.resolve(text);
+  // showClipStatus shows clipboard progress or a result in the status bar; a
+  // result clears itself after a few seconds, progress stays until replaced.
+  function showClipStatus(text, kind) {
+    const node = $('clipStatus');
+    clearTimeout(clipStatusTimer);
+    node.hidden = !text;
+    node.textContent = text;
+    node.title = text;
+    node.className = 'clip-status' + (kind ? ' ' + kind : '');
+    if (text && kind) clipStatusTimer = setTimeout(() => showClipStatus('', ''), 6000);
   }
 
-  // getClipboard asks for the Work PC's clipboard text. The clipboard write
-  // starts inside the click (with a promise for the text) because Safari
-  // refuses writes that begin after the click has finished.
-  function getClipboard() {
-    if (clipboardWait) return;
-    const wait = { text: null, failure: null };
-    const reply = new Promise((resolve, reject) => { wait.resolve = resolve; wait.reject = reject; });
-    const blob = reply.then(text => new Blob([text], { type: 'text/plain' }));
-    blob.catch(() => { /* reported below */ });
-    wait.timer = setTimeout(() => failClipboard('The Work PC did not return its clipboard.'), 10000);
-    clipboardWait = wait;
-    if (!send({ type: 'clipboard_get' })) failClipboard('Not connected to DeskFerry Home.');
+  // onClipboardCopied reports a copy that reached the other PC's clipboard:
+  // "in" was copied on the Work PC and is now on this Mac, "out" the reverse.
+  function onClipboardCopied(message) {
+    const summary = String(message.summary || 'the clipboard');
+    const omitted = Array.isArray(message.omitted) ? message.omitted.map(String).filter(Boolean) : [];
+    showClipStatus(message.direction === 'out' ? 'Copied ' + summary + ' to the Work PC.' : 'Copied ' + summary + ' from the Work PC.', 'success');
+    if (omitted.length) notice('Not copied: ' + omitted.join(', ') + '.', 'warning');
+  }
 
-    const clipboard = navigator.clipboard;
-    let write = null;
-    if (clipboard && clipboard.write && typeof ClipboardItem === 'function') {
-      try {
-        write = clipboard.write([new ClipboardItem({ 'text/plain': blob })])
-          .catch(error => (wait.text !== null && clipboard.writeText ? clipboard.writeText(wait.text) : Promise.reject(error)));
-      } catch (error) { write = null; }
+  function onClipboardError(message) {
+    const text = friendlyError(String(message.error || ''));
+    if (message.for === 'clipboard_unavailable') {
+      clipUnavailable = text;
+      showClipStatus('', '');
+      notice(text, 'warning');
+      return;
     }
-    if (!write) write = reply.then(text => { if (!clipboard || !clipboard.writeText) throw new Error('no clipboard'); return clipboard.writeText(text); });
-    write.then(
-      () => notice('Work PC clipboard copied to this Mac (' + wait.text.length.toLocaleString('en-US') + ' characters).', 'success'),
-      () => {
-        if (wait.failure === '') return;
-        notice(wait.failure || 'This page could not write to the clipboard. Allow clipboard access and try again.', 'danger');
-      });
+    showClipStatus('', '');
+    if (message.for === 'clipboard_sync') { notice(text, 'danger'); return; }
+    const what = message.summary ? String(message.summary) : 'the clipboard';
+    notice((message.direction === 'out' ? 'Could not copy ' + what + ' to the Work PC: ' : 'Could not copy ' + what + ' from the Work PC: ') + text, 'danger');
   }
 
   // -------------------------------------------------------------- render
@@ -1423,6 +1625,11 @@ function initViewer() {
     $('statFps').textContent = live ? Math.round(pick(Number(stats.fps), localFps)) + ' fps' : '— fps';
     $('statRate').textContent = live ? formatRate(pick(Number(stats.kbps), localKbps)) : '— kbps';
     $('statQuality').textContent = !live ? '—' : lastLossless ? 'Lossless' : quality > 0 ? 'Quality ' + Math.round(quality) : '—';
+    const tier = live && soundOn() && state && state.audio_tier ? String(state.audio_tier) : '';
+    $('statAudio').hidden = !tier;
+    $('statAudio').textContent = tier ? 'Sound ' + tier : '';
+    $('statAudio').title = !tier ? '' : state.audio_quality && state.audio_quality !== 'adaptive' ? 'Sound quality, kept at ' + tier
+      : 'Sound quality, adapting to the connection';
   }
 
   function render() {
@@ -1461,6 +1668,15 @@ function initViewer() {
     controlBtn.setAttribute('aria-disabled', reason ? 'true' : 'false');
     controlBtn.title = reason || (control.want ? 'Release control of the Work PC (' + TOGGLE_KEYS + ')' : 'Control the Work PC mouse and keyboard (' + TOGGLE_KEYS + ')');
     $('controlTools').hidden = !controlling;
+
+    // Clipboard sync: a preference that works while you control a Work PC
+    // that offers it.
+    const clipBtn = $('clipSyncBtn'), clipReason = clipSyncBlockReason();
+    if (state && state.clipboard_channel === true) clipUnavailable = '';
+    clipBtn.setAttribute('aria-pressed', clipSync ? 'true' : 'false');
+    clipBtn.setAttribute('aria-disabled', clipReason ? 'true' : 'false');
+    clipBtn.title = clipReason || (clipSync && clipUnavailable ? clipUnavailable
+      : (clipSync ? 'Clipboard sync is on. Select to turn it off. ' : 'Clipboard sync is off. Select to turn it on. ') + CLIP_SYNC_HELP);
     $('save').setAttribute('aria-disabled', hasFrame ? 'false' : 'true');
 
     // Audio: Sound is a preference that also applies to later sessions; the
@@ -1531,8 +1747,11 @@ function initViewer() {
   });
   $('controlBtn').addEventListener('click', () => setControl(!control.want));
   $('sasBtn').addEventListener('click', () => { if (send({ type: 'sas' })) notice('Ctrl+Alt+Del sent to the Work PC.', 'success'); });
-  $('clipSendBtn').addEventListener('click', sendClipboard);
-  $('clipGetBtn').addEventListener('click', getClipboard);
+  $('clipSyncBtn').addEventListener('click', () => {
+    const reason = clipSyncBlockReason();
+    if (reason) { notice(reason, 'warning'); return; }
+    setClipSync(!clipSync);
+  });
   $('soundBtn').addEventListener('click', () => {
     if (!soundSupported) { notice('This browser cannot play the Work PC\'s sound.', 'warning'); return; }
     setSound(!soundWant);

@@ -79,6 +79,16 @@ type macUIController struct {
 	screenClient *screenview.LiveClient
 }
 
+// destinationName is the selected destination profile's name, or "".
+func (c *macUIController) destinationName() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.settings.Selected < 0 || c.settings.Selected >= len(c.settings.Profiles) {
+		return ""
+	}
+	return c.settings.Profiles[c.settings.Selected].Name
+}
+
 func runMacUI(ctx context.Context, initial config, openRDP bool) error {
 	settings, err := loadMacSettings(initial)
 	if err != nil {

@@ -445,8 +445,11 @@ Agent to page:
   (`fps`, `kbps`, `quality` as numbers), `audio` and `mic` (the Work PC's
   capabilities), `sound` (the page's sound setting), `mic_active`,
   `clipboard_sync` (the Work PC syncs its clipboard), `clipboard_channel`
-  (the clipboard connection is open) and `clipboard_sync_on` (the page's
-  Sync clipboard setting).
+  (the clipboard connection is open), `clipboard_sync_on` (the page's
+  Sync clipboard setting), `audio_tier` (the sound quality playing),
+  `audio_qualities` (`"adaptive"` and the tiers the page decodes; empty
+  without adaptive audio), `audio_quality` (the page's choice) and
+  `destination` (the selected destination's name).
 - Text JSON `{"type":"cursor","x","y","visible","hot_x","hot_y","shape_id",
   "shape"}`; `shape` is a `data:image/png;base64,...` URL sent only the first
   time a `shape_id` appears.
@@ -472,6 +475,8 @@ Agent to page:
   - `0x03` frame end: `seq(4) flags(1)` (1 = lossless).
   - `0x04` audio: the Work PC's sound as ADTS AAC frames; dropped rather than
     queued when the page is behind or has sound off.
+  - `0x06` tagged audio: one `0x17` record as received
+    (`tag stream position data`, see Adaptive audio), dropped like `0x04`.
 
 The page must draw rects in arrival order (decode asynchronously but apply in
 sequence) and reply `{"type":"ack","seq":n}` after drawing a frame. The agent
@@ -482,7 +487,11 @@ Page to agent (text JSON): `{"type":"start"}`, `{"type":"stop"}`,
 `{"type":"ack","seq"}`, `{"type":"control","enable":bool}`,
 `{"type":"input","events":[...]}` (events as in *Input events*),
 `{"type":"sas"}`, `{"type":"refresh"}`, `{"type":"sound","enable":bool}`,
-`{"type":"mic","enable":bool}`, `{"type":"clipboard_sync","enable":bool}`
+`{"type":"mic","enable":bool}`, `{"type":"clipboard_sync","enable":bool}`,
+`{"type":"audio_codecs","codecs":[...]}` (sent on every socket open before
+`start`: the formats the browser's WebCodecs decodes, from `"flac"` and
+`"aac"`; empty keeps the fixed `0x04` stream),
+`{"type":"audio_quality","tier":"adaptive"|"<tier name>"}`
 (sent on every socket open and when the toggle changes; the agent applies it to
 each session); and binary `0x05` followed by microphone PCM
 (16-bit little-endian mono, 16000 Hz), forwarded only while the Work PC has

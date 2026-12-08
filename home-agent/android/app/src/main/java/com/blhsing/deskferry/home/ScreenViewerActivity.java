@@ -3,6 +3,7 @@ package com.blhsing.deskferry.home;
 import android.Manifest;
 import android.app.Activity;
 import android.content.ClipData;
+import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.content.ContentValues;
 import android.content.Context;
@@ -27,12 +28,14 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.provider.Settings;
+import android.text.Html;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
+import android.view.MenuItem;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.View;
@@ -69,8 +72,10 @@ import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -136,6 +141,12 @@ public class ScreenViewerActivity extends Activity {
     private static final int REQUEST_RECORD_AUDIO = 2002;
     /** How long an audio or microphone notice stays on the status line. */
     private static final long AUDIO_NOTICE_MS = 8000;
+    /** A progress notice stays this long unless the next update replaces it. */
+    private static final long CLIPBOARD_PROGRESS_NOTICE_MS = 2500;
+    /** Cache folder for Android content whose size its app does not report, while it is sent. */
+    static final String CLIPBOARD_SEND_DIR = "clipboard-send";
+    /** A lone PNG up to this size also goes as an image/png item, so it pastes as a picture. */
+    static final long CLIPBOARD_IMAGE_ITEM_MAX = 32L << 20;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Map<Long, ReplyHandler> pendingReplies = new ConcurrentHashMap<>();
     private final AtomicLong nextCommandId = new AtomicLong();
@@ -162,6 +173,9 @@ public class ScreenViewerActivity extends Activity {
     private ImageButton soundButton;
     private ImageButton micButton;
     private android.widget.Button minFpsButton;
+    private android.widget.Button soundQualityButton;
+    /** The "Sound quality" choice for this destination: "adaptive" or a tier name. */
+    private String audioQuality = AudioQuality.ADAPTIVE;
     /** Frame rate below which the Work PC compresses changing areas; 0 asks for lossless only. */
     private int minFps = 30;
     static final int DEFAULT_MIN_FPS = 30;
@@ -196,6 +210,8 @@ public class ScreenViewerActivity extends Activity {
     private boolean controlActive;
     private boolean locked;
     private String desktop = "";
+    /** The Work PC's audio quality tier from status messages, such as "AAC 128k" or "lossless". */
+    private String audioTier = "";
     private int viewers;
     private boolean keyboardMode;
     private boolean stickyCtrl;
@@ -218,6 +234,24 @@ public class ScreenViewerActivity extends Activity {
     private MicCapture micCapture;
     private String audioNotice;
     private long audioNoticeUntil;
+    // Clipboard sync, main thread only unless noted.
+    /** The Work PC offers the clipboard channel for this session. */
+    private boolean clipboardCapable;
+    /** The user's "Sync clipboard" setting; on by default. */
+    private boolean clipboardSyncOn = true;
+    /** Copy of clipboardSyncOn for the clipboard thread. */
+    private volatile boolean clipboardSyncWanted = true;
+    private ClipboardLink clipboardLink;
+    private boolean clipboardChannelOpen;
+    private String clipboardNotice;
+    private long clipboardNoticeUntil;
+    /** The Android clipboard last set, sent or seen as a baseline; equal copies are not sent. */
+    private String lastClipDigest;
+    /** Bumped for each Android copy to send; a copy in flight stops when it moves on. Any thread. */
+    private final AtomicLong outgoingTicket = new AtomicLong();
+    /** Reads and sends Android copies, one at a time. */
+    private ExecutorService clipboardSender;
+    private final ClipboardManager.OnPrimaryClipChangedListener clipListener = this::checkAndroidClipboard;
     private final HashMap<Long, Bitmap> cursorShapes = new HashMap<>();
     // Statistics, main thread only.
     private long statWindowStart;
@@ -252,6 +286,10 @@ public class ScreenViewerActivity extends Activity {
         fillPaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC));
         decoders = Executors.newFixedThreadPool(Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors())));
         deviceName = deviceName();
+        clipboardSyncOn = HomePrefs.loadClipboardSync(this);
+        clipboardSyncWanted = clipboardSyncOn;
+        clipboardSender = Executors.newSingleThreadExecutor();
+        deleteStaleClipboardCopies();
         buildUi();
         try {
             relayUrls = RelayUrls.normalizeRelayUrls(getIntent().getStringExtra(EXTRA_RELAY_URLS), false);
@@ -284,6 +322,8 @@ public class ScreenViewerActivity extends Activity {
     protected void onStart() {
         super.onStart();
         videoSuspended = false;
+        ClipboardManager clipboardManager = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (clipboardManager != null) clipboardManager.addPrimaryClipChangedListener(clipListener);
         Session value = session;
         // Video streams were dropped while stopped; ask for a keyframe so the area is current.
         if (value != null && value.videoDroppedWhileSuspended) {
@@ -300,6 +340,8 @@ public class ScreenViewerActivity extends Activity {
     @Override
     protected void onStop() {
         releaseAllInput();
+        ClipboardManager clipboardManager = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (clipboardManager != null) clipboardManager.removePrimaryClipChangedListener(clipListener);
         // The session thread releases its H.264 codec and skips video until the activity returns.
         videoSuspended = true;
         // Nobody is looking: stop the microphone, release the audio output and ask the Work PC
@@ -320,7 +362,16 @@ public class ScreenViewerActivity extends Activity {
         mainHandler.removeCallbacksAndMessages(null);
         if (client != null) client.dispatcher().executorService().shutdown();
         if (decoders != null) decoders.shutdownNow();
+        if (clipboardSender != null) clipboardSender.shutdownNow();
         super.onDestroy();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        // Android lets only the focused app read the clipboard; a copy made in another app is
+        // seen when the viewer is back in front.
+        if (hasFocus) checkAndroidClipboard();
     }
 
     // ---- UI -----------------------------------------------------------------------------
@@ -377,6 +428,10 @@ public class ScreenViewerActivity extends Activity {
         controls.addView(clipboardButton, ui.fixed(44, 44, 6));
         soundButton = ui.iconButton(R.drawable.ic_df_sound, "Sound", true);
         soundButton.setOnClickListener(v -> toggleSound());
+        soundButton.setOnLongClickListener(v -> {
+            showSoundQualityChooser();
+            return true;
+        });
         controls.addView(soundButton, ui.fixed(44, 44, 6));
         micButton = ui.iconButton(R.drawable.ic_df_mic_off, "Microphone", true);
         micButton.setOnClickListener(v -> toggleMic());
@@ -386,6 +441,12 @@ public class ScreenViewerActivity extends Activity {
         minFpsButton.setContentDescription("Minimum frames per second");
         minFpsButton.setOnClickListener(v -> showMinFpsChooser());
         controls.addView(minFpsButton, ui.fixed(-1, 44, 6));
+        audioQuality = AudioQuality.sanitize(HomePrefs.loadAudioQuality(this, destinationName()),
+                AdaptiveAudioPlayer.flacAvailable());
+        soundQualityButton = ui.quietButton(AudioQuality.buttonLabel(audioQuality), 0);
+        soundQualityButton.setContentDescription("Sound quality");
+        soundQualityButton.setOnClickListener(v -> showSoundQualityChooser());
+        controls.addView(soundQualityButton, ui.fixed(-1, 44, 6));
         // On narrow phones the row scrolls instead of squeezing the buttons; when it fits, the
         // live button takes the spare width.
         HorizontalScrollView controlsScroll = new HorizontalScrollView(this);
@@ -531,7 +592,10 @@ public class ScreenViewerActivity extends Activity {
         float controlAlpha = controlActive ? 1f : 0.45f;
         keyboardButton.setAlpha(controlAlpha);
         cadButton.setAlpha(controlAlpha);
-        clipboardButton.setAlpha(phase == Phase.LIVE ? 1f : 0.45f);
+        clipboardButton.setAlpha(phase == Phase.LIVE && clipboardCapable && controlActive ? 1f : 0.45f);
+        describeButton(clipboardButton, !clipboardCapable || phase != Phase.LIVE ? "Clipboard sync (unavailable)"
+                : !clipboardSyncOn ? "Clipboard sync (off)"
+                : clipboardChannelOpen ? "Clipboard sync (on while you are in control)" : "Clipboard sync (connecting)");
         if (keyboardMode) {
             keyboardButton.setBackground(ui.shape(ui.primarySoft, ui.primary, 8));
             keyboardButton.setImageTintList(ColorStateList.valueOf(ui.primary));
@@ -540,6 +604,7 @@ public class ScreenViewerActivity extends Activity {
             keyboardButton.setImageTintList(ColorStateList.valueOf(ui.textSecondary));
         }
         boolean canSound = phase == Phase.LIVE && audioCapable;
+        if (soundQualityButton != null) soundQualityButton.setAlpha(canSound ? 1f : 0.45f);
         boolean soundPlaying = canSound && soundOn;
         soundButton.setImageResource(soundPlaying ? R.drawable.ic_df_sound : R.drawable.ic_df_sound_off);
         styleIconToggle(soundButton, soundPlaying, canSound);
@@ -803,8 +868,12 @@ public class ScreenViewerActivity extends Activity {
         session = null;
         if (value != null) value.cancel();
         audioCapable = false;
+        audioTier = "";
         micCapable = false;
+        stopClipboardLink();
+        clipboardCapable = false;
         audioNotice = null;
+        clipboardNotice = null;
         pendingReplies.clear();
         mainHandler.removeCallbacks(pingTask);
         mainHandler.removeCallbacks(statsTask);
@@ -970,7 +1039,9 @@ public class ScreenViewerActivity extends Activity {
         /** This session asked the Work PC for audio records. */
         volatile boolean audioRequested;
         /** Plays the audio records; null while the sound is off or the viewer is stopped. */
-        private volatile AacAudioPlayer audio;
+        private volatile ScreenAudio audio;
+        /** This session listed audio_codecs: the Work PC sends adaptive (0x17) audio. */
+        volatile boolean adaptiveAudio;
         private final Object audioLock = new Object();
 
         Session(int run, ResumableRelayStream stream, String key) {
@@ -996,13 +1067,13 @@ public class ScreenViewerActivity extends Activity {
         void startAudio() {
             synchronized (audioLock) {
                 if (cancelled || audio != null) return;
-                audio = new AacAudioPlayer();
+                audio = adaptiveAudio ? new AdaptiveAudioPlayer() : new AacAudioPlayer();
             }
         }
 
         /** Stops and releases audio playback. Any thread. */
         void stopAudio() {
-            AacAudioPlayer value;
+            ScreenAudio value;
             synchronized (audioLock) {
                 value = audio;
                 audio = null;
@@ -1053,12 +1124,24 @@ public class ScreenViewerActivity extends Activity {
                 // later; a viewer whose sound is off turns it off right after the hello.
                 audioRequested = AacAudioPlayer.available();
                 if (audioRequested) features.put(LiveScreenProtocol.FEATURE_AUDIO);
+                JSONArray audioCodecs = null;
+                if (audioRequested) {
+                    // Adaptive audio: the Work PC picks a tier from the connection, lossless
+                    // only when this device decodes FLAC.
+                    audioCodecs = new JSONArray();
+                    if (AdaptiveAudioPlayer.flacAvailable()) audioCodecs.put(LiveScreenProtocol.AUDIO_CODEC_FLAC);
+                    audioCodecs.put(LiveScreenProtocol.AUDIO_CODEC_AAC);
+                    adaptiveAudio = true;
+                }
+                // The hello then carries the token of this session's clipboard channel.
+                features.put(LiveScreenProtocol.FEATURE_CLIPBOARD_SYNC);
                 request.put("protocol", LiveScreenProtocol.PROTOCOL)
                         .put("client", "viewer")
                         .put("name", deviceName)
                         .put("client_hello", ScreenKeys.base64Url(handshake.hello))
                         .put("features", features)
                         .put("min_fps", minFps);
+                if (audioCodecs != null) request.put("audio_codecs", audioCodecs);
             }
             stream.writeNow((request.toString() + "\n").getBytes(StandardCharsets.UTF_8));
             JSONObject first = readLegacyMetadata(in);
@@ -1082,7 +1165,9 @@ public class ScreenViewerActivity extends Activity {
                 JSONArray capabilities = hello.optJSONArray("capabilities");
                 boolean sound = audioRequested && hasCapability(capabilities, LiveScreenProtocol.CAPABILITY_AUDIO);
                 boolean mic = hasCapability(capabilities, LiveScreenProtocol.CAPABILITY_MIC);
-                mainHandler.post(() -> onLiveStarted(this, width, height, allowed, version, sound, mic));
+                String clipToken = hasCapability(capabilities, LiveScreenProtocol.CAPABILITY_CLIPBOARD_SYNC)
+                        ? hello.optString("clipboard_token", "") : "";
+                mainHandler.post(() -> onLiveStarted(this, width, height, allowed, version, sound, mic, clipToken));
                 liveLoop(in, receive);
             } else if ("error".equals(type)) {
                 throw new HelloError(first.optString("error", "screen session failed"));
@@ -1197,9 +1282,19 @@ public class ScreenViewerActivity extends Activity {
                             break;
                         }
                         case LiveScreenProtocol.REC_AUDIO: {
-                            // Only queued here; the player decodes on its own thread.
-                            AacAudioPlayer player = audio;
-                            if (player != null) player.offer(plain, 1, length);
+                            // Only queued here; the player decodes on its own thread. A Work PC
+                            // that ignores audio_codecs sends these to an adaptive player too.
+                            ScreenAudio player = audio;
+                            if (player instanceof AdaptiveAudioPlayer) {
+                                ((AdaptiveAudioPlayer) player).offerLegacy(plain, 1, length);
+                            } else if (player != null) {
+                                player.offer(plain, 1, length);
+                            }
+                            break;
+                        }
+                        case LiveScreenProtocol.REC_AUDIO_TAGGED: {
+                            ScreenAudio player = audio;
+                            if (player instanceof AdaptiveAudioPlayer) player.offer(plain, 1, length);
                             break;
                         }
                         case LiveScreenProtocol.REC_PING:
@@ -1438,7 +1533,7 @@ public class ScreenViewerActivity extends Activity {
     }
 
     private void onLiveStarted(Session started, int width, int height, boolean allowed, String version,
-                               boolean sound, boolean mic) {
+                               boolean sound, boolean mic, String clipToken) {
         if (!started.current()) return;
         phase = Phase.LIVE;
         controlAllowed = allowed;
@@ -1447,6 +1542,10 @@ public class ScreenViewerActivity extends Activity {
         recoveryAttempts = 0;
         audioCapable = sound;
         micCapable = mic;
+        clipboardCapable = validClipboardToken(clipToken);
+        if (clipboardCapable) startClipboardLink(started, clipToken);
+        // Re-apply this destination's sound quality to every session.
+        if (audioCapable) sendAudioQuality(false);
         if (audioCapable) {
             // The Work PC starts sending its sound right away.
             if (soundOn && !videoSuspended) {
@@ -1461,7 +1560,7 @@ public class ScreenViewerActivity extends Activity {
         updateControls();
         refreshStatusLine();
         Log.i(LOG_TAG, "live screen session through " + started.relay + " size=" + width + "x" + height
-                + " control_allowed=" + allowed + " work_version=" + version + " audio=" + sound + " mic=" + mic);
+                + " control_allowed=" + allowed + " work_version=" + version + " audio=" + sound + " mic=" + mic + " clipboard_sync=" + clipboardCapable);
     }
 
     static boolean hasCapability(JSONArray capabilities, String name) {
@@ -1602,10 +1701,12 @@ public class ScreenViewerActivity extends Activity {
             if (controlActive && !active && keyboardMode) setKeyboardMode(false);
             // The Work PC ends the microphone with control.
             if (!active) stopMic(false);
+            if (active && !controlActive) noteClipboardBaseline();
             controlActive = active;
             locked = message.optBoolean("locked", false);
             desktop = message.optString("desktop", "");
             viewers = message.optInt("viewers", 0);
+            audioTier = message.optString("audio_tier", audioTier);
             updateControls();
             refreshStatusLine();
         }
@@ -1623,6 +1724,7 @@ public class ScreenViewerActivity extends Activity {
             text.append("Live · ").append(rates);
             if (!size.isEmpty()) text.append(" · ").append(size);
             if (controlActive) text.append(" · You are in control");
+            if (audioCapable && soundOn && !audioTier.isEmpty()) text.append(" · Sound ").append(audioTier);
             if (micActive) text.append(" · Microphone on");
             if (viewers > 1) text.append(" · ").append(viewers).append(" viewers");
             if (locked) {
@@ -1644,6 +1746,13 @@ public class ScreenViewerActivity extends Activity {
                     : " · The Work PC runs an older DeskFerry; upgrade it to enable live control.");
             tone = Ui.Tone.INFO;
             chip = "Read-only";
+        }
+        if (clipboardNotice != null) {
+            if (SystemClock.elapsedRealtime() < clipboardNoticeUntil) {
+                text.insert(0, clipboardNotice + " · ");
+            } else {
+                clipboardNotice = null;
+            }
         }
         if (audioNotice != null) {
             if (SystemClock.elapsedRealtime() < audioNoticeUntil) {
@@ -1727,7 +1836,9 @@ public class ScreenViewerActivity extends Activity {
         try {
             boolean sent = sendCommand(new JSONObject().put("cmd", "control").put("enable", enable), (ok, result, error) -> {
                 if (ok) {
+                    boolean wasActive = controlActive;
                     controlActive = result.optBoolean("control_active", enable);
+                    if (controlActive && !wasActive) noteClipboardBaseline();
                     if (!controlActive) {
                         setKeyboardMode(false);
                         stopMic(false);
@@ -1906,6 +2017,52 @@ public class ScreenViewerActivity extends Activity {
         return value == 0 ? "Min fps: lossless" : "Min fps: " + value;
     }
 
+    private String destinationName() {
+        return empty(getIntent().getStringExtra(EXTRA_DESTINATION));
+    }
+
+    /** Main thread: lets the user pick Adaptive or a fixed sound quality tier. */
+    private void showSoundQualityChooser() {
+        java.util.List<String> choices = AudioQuality.choices(AdaptiveAudioPlayer.flacAvailable());
+        String[] labels = new String[choices.size()];
+        for (int i = 0; i < labels.length; i++) labels[i] = AudioQuality.label(choices.get(i));
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Sound quality")
+                .setSingleChoiceItems(labels, Math.max(0, choices.indexOf(audioQuality)), (dialog, which) -> {
+                    dialog.dismiss();
+                    setAudioQuality(choices.get(which));
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    /** Main thread: saves the sound quality for this destination and tells the Work PC. */
+    private void setAudioQuality(String tier) {
+        audioQuality = tier;
+        soundQualityButton.setText(AudioQuality.buttonLabel(tier));
+        HomePrefs.saveAudioQuality(this, destinationName(), tier);
+        if (phase == Phase.LIVE && audioCapable) sendAudioQuality(true);
+    }
+
+    /**
+     * Main thread: sends {"cmd":"audio_quality","tier":...}. A refusal shows in the status line;
+     * at session start a Work PC that does not know the command is only logged while the choice is
+     * Adaptive, which is what it does anyway.
+     */
+    private void sendAudioQuality(boolean chosen) {
+        String tier = audioQuality;
+        Session from = session;
+        try {
+            sendCommand(new JSONObject().put("cmd", "audio_quality").put("tier", tier), (ok, result, error) -> {
+                if (ok || session != from) return;
+                Log.w(LOG_TAG, "screen audio_quality " + tier + " refused: " + error);
+                if (chosen || !AudioQuality.ADAPTIVE.equals(tier)) showAudioNotice(AudioQuality.errorText(tier, error));
+            });
+        } catch (Exception ex) {
+            Log.w(LOG_TAG, "screen audio_quality failed: " + ex.getMessage());
+        }
+    }
+
     private String minFpsPreferenceKey() {
         return "min_fps:" + empty(getIntent().getStringExtra(EXTRA_DESTINATION)).toLowerCase(java.util.Locale.ROOT);
     }
@@ -1969,55 +2126,582 @@ public class ScreenViewerActivity extends Activity {
         }
     }
 
+    // ---- Clipboard sync -----------------------------------------------------------------
+
     private void showClipboardMenu(View anchor) {
         if (phase != Phase.LIVE) {
-            Toast.makeText(this, "Clipboard sharing needs the live view: " + controlUnavailableReason() + ".", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "Clipboard sync needs the live view: " + controlUnavailableReason() + ".", Toast.LENGTH_LONG).show();
             return;
         }
         PopupMenu menu = new PopupMenu(this, anchor);
-        menu.getMenu().add(0, 1, 0, "Send clipboard to Work PC");
-        menu.getMenu().add(0, 2, 1, "Get Work PC clipboard");
+        boolean canSync = controlActive && clipboardCapable;
+        String reason = "";
+        if (!clipboardCapable) {
+            reason = " (the Work PC's DeskFerry cannot sync the clipboard; upgrade it)";
+        } else if (!controlActive) {
+            reason = controlAllowed ? " (take control first)" : " (" + controlUnavailableReason() + ")";
+        }
+        MenuItem sync = menu.getMenu().add(0, 1, 0, "Sync clipboard: copies go both ways while you are in control" + reason);
+        sync.setCheckable(true);
+        sync.setChecked(clipboardSyncOn);
+        sync.setEnabled(canSync);
         menu.setOnMenuItemClickListener(item -> {
-            if (item.getItemId() == 1) sendClipboard(); else fetchClipboard();
+            if (item.getItemId() == 1) setClipboardSync(!clipboardSyncOn);
             return true;
         });
         menu.show();
     }
 
-    private void sendClipboard() {
-        ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-        CharSequence text = null;
-        if (clipboard != null && clipboard.hasPrimaryClip() && clipboard.getPrimaryClip() != null
-                && clipboard.getPrimaryClip().getItemCount() > 0) {
-            text = clipboard.getPrimaryClip().getItemAt(0).coerceToText(this);
+    /** Main thread: saves the Sync clipboard setting and tells the Work PC. */
+    private void setClipboardSync(boolean enable) {
+        clipboardSyncOn = enable;
+        clipboardSyncWanted = enable;
+        HomePrefs.saveClipboardSync(this, enable);
+        if (enable) {
+            // Only copies made from now on are sent.
+            noteClipboardBaseline();
+        } else {
+            outgoingTicket.incrementAndGet();
+            clipboardNotice = null;
         }
-        if (text == null || text.length() == 0) {
-            Toast.makeText(this, "The Android clipboard has no text to send.", Toast.LENGTH_SHORT).show();
-            return;
+        Toast.makeText(this, enable
+                ? "Clipboard sync is on: what you copy here or on the Work PC goes to the other while you are in control."
+                : "Clipboard sync is off.", Toast.LENGTH_SHORT).show();
+        ClipboardLink link = clipboardLink;
+        ClipboardChannel channel = link == null ? null : link.channel();
+        if (channel != null) {
+            Thread sender = new Thread(() -> {
+                try {
+                    channel.setSync(enable);
+                } catch (IOException ex) {
+                    Log.w(LOG_TAG, "clipboard sync setting not sent: " + ex.getMessage());
+                }
+            }, "DeskFerryClipboardSetting");
+            sender.setDaemon(true);
+            sender.start();
         }
+        updateControls();
+        refreshStatusLine();
+    }
+
+    /** A clipboard_token from the hello: 32 hex digits. */
+    static boolean validClipboardToken(String token) {
+        if (token == null || token.length() != 32) return false;
+        for (int i = 0; i < token.length(); i++) {
+            if (Character.digit(token.charAt(i), 16) < 0) return false;
+        }
+        return true;
+    }
+
+    /** Main thread: opens the clipboard channel for a session that offers it. */
+    private void startClipboardLink(Session started, String token) {
+        stopClipboardLink();
+        byte[] psk = ScreenKeys.decodeScreenKey(screenKey);
+        if (psk == null) return;
+        clipboardLink = new ClipboardLink(started, token, psk);
+        clipboardLink.start();
+    }
+
+    /** Main thread: closes the clipboard channel and stops any copy being sent. */
+    private void stopClipboardLink() {
+        ClipboardLink link = clipboardLink;
+        clipboardLink = null;
+        clipboardChannelOpen = false;
+        outgoingTicket.incrementAndGet();
+        if (link != null) link.close();
+    }
+
+    /** Deletes clipboard files a previous viewer left in the cache, off the main thread. */
+    private void deleteStaleClipboardCopies() {
+        File root = ClipboardFileProvider.root(this);
+        File spool = new File(getCacheDir(), CLIPBOARD_SEND_DIR);
+        long before = ClipboardAssembly.nextFolderNumber();
+        long startedAt = System.currentTimeMillis();
+        Thread cleaner = new Thread(() -> {
+            ClipboardAssembly.deleteStale(root, before);
+            File[] old = spool.listFiles();
+            if (old != null) {
+                for (File entry : old) if (entry.lastModified() < startedAt) ClipboardAssembly.deleteTree(entry);
+            }
+        }, "DeskFerryClipboardCleanup");
+        cleaner.setDaemon(true);
+        cleaner.start();
+    }
+
+    /** Main thread: remembers the Android clipboard as it is, so only later copies are sent. */
+    private void noteClipboardBaseline() {
+        if (!hasWindowFocus()) return; // Android only lets the focused app read the clipboard
         try {
-            sendCommand(new JSONObject().put("cmd", "clipboard_set").put("text", text.toString()), (ok, result, error) ->
-                    Toast.makeText(this, ok ? "Clipboard sent to the Work PC." : describeError(error), Toast.LENGTH_SHORT).show());
-        } catch (Exception ex) {
-            Toast.makeText(this, ex.getMessage(), Toast.LENGTH_SHORT).show();
+            ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            ClipData clip = clipboard == null ? null : clipboard.getPrimaryClip();
+            if (clip != null) lastClipDigest = clipDigest(clip);
+        } catch (RuntimeException ex) {
+            Log.w(LOG_TAG, "clipboard read failed: " + ex);
         }
     }
 
-    private void fetchClipboard() {
+    /**
+     * Main thread: sends the Android clipboard to the Work PC when it holds a new copy and sync
+     * applies (live, in control, sync on, channel open, this window focused). Runs on clipboard
+     * changes, when the window regains focus (a copy made in another app) and when the channel opens.
+     */
+    private void checkAndroidClipboard() {
+        if (phase != Phase.LIVE || !controlActive || !clipboardSyncOn || !clipboardChannelOpen || !hasWindowFocus()) return;
+        ClipboardLink link = clipboardLink;
+        if (link == null) return;
+        ClipData clip;
         try {
-            sendCommand(new JSONObject().put("cmd", "clipboard_get"), (ok, result, error) -> {
-                if (!ok) {
-                    Toast.makeText(this, describeError(error), Toast.LENGTH_LONG).show();
-                    return;
-                }
-                String text = result.optString("text", "");
-                ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                if (clipboard != null) clipboard.setPrimaryClip(ClipData.newPlainText("Work PC clipboard", text));
-                Toast.makeText(this, text.isEmpty() ? "The Work PC clipboard is empty." : "Copied the Work PC clipboard.",
-                        Toast.LENGTH_SHORT).show();
-            });
+            ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            clip = clipboard == null ? null : clipboard.getPrimaryClip();
+        } catch (RuntimeException ex) {
+            Log.w(LOG_TAG, "clipboard read failed: " + ex);
+            return;
+        }
+        if (clip == null || clip.getItemCount() == 0) return;
+        String digest = clipDigest(clip);
+        // The copy this viewer just set itself, or the one it last sent: nothing new.
+        if (digest.equals(lastClipDigest)) return;
+        lastClipDigest = digest;
+        long ticket = outgoingTicket.incrementAndGet();
+        clipboardSender.execute(() -> sendAndroidCopy(link, clip, ticket));
+    }
+
+    /** Identifies a clip by its text, HTML and URIs (not the files' contents). */
+    static String clipDigest(ClipData clip) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                ClipData.Item item = clip.getItemAt(i);
+                CharSequence text = item.getText();
+                String html = item.getHtmlText();
+                Uri uri = item.getUri();
+                digest.update(("T" + (text == null ? "" : text) + "\u0000H" + (html == null ? "" : html)
+                        + "\u0000U" + (uri == null ? "" : uri) + "\u0001").getBytes(StandardCharsets.UTF_8));
+            }
+            return ScreenKeys.base64Url(digest.digest());
         } catch (Exception ex) {
-            Toast.makeText(this, ex.getMessage(), Toast.LENGTH_SHORT).show();
+            return "";
+        }
+    }
+
+    /** Sender thread: reads an Android copy and streams it to the Work PC, unless a newer copy came first. */
+    private void sendAndroidCopy(ClipboardLink link, ClipData clip, long ticket) {
+        if (outgoingTicket.get() != ticket) return;
+        File spool = new File(new File(getCacheDir(), CLIPBOARD_SEND_DIR), Long.toString(SystemClock.elapsedRealtimeNanos()));
+        ClipboardChannel.Outgoing copy;
+        try {
+            copy = readAndroidCopy(clip, spool, () -> outgoingTicket.get() == ticket);
+        } catch (IOException ex) {
+            ClipboardAssembly.deleteTree(spool);
+            mainHandler.post(() -> showClipboardNotice("Could not read the Android clipboard: " + ex.getMessage() + ".", AUDIO_NOTICE_MS));
+            return;
+        }
+        try {
+            if (copy == null || copy.isEmpty() || outgoingTicket.get() != ticket) return;
+            String summary = copy.summary();
+            ClipboardChannel channel = link.channel();
+            if (channel == null) {
+                mainHandler.post(() -> showClipboardNotice("Could not send " + summary
+                        + " to the Work PC: the clipboard channel is not open.", AUDIO_NOTICE_MS));
+                return;
+            }
+            Log.i(LOG_TAG, "clipboard sync: sending " + summary);
+            channel.send(copy, () -> outgoingTicket.get() == ticket);
+        } catch (IOException ex) {
+            if (outgoingTicket.get() == ticket) {
+                String summary = copy.summary();
+                mainHandler.post(() -> showClipboardNotice("Could not send " + summary + " to the Work PC: "
+                        + ex.getMessage() + ".", AUDIO_NOTICE_MS));
+            }
+        } finally {
+            ClipboardAssembly.deleteTree(spool);
+        }
+    }
+
+    /**
+     * Sender thread: turns an Android clip into a copy to send: its first text and HTML, and each
+     * content URI as a file named after its display name (a lone PNG also as an image/png item).
+     * Content whose size the provider does not report is spooled into {@code spool} first.
+     */
+    private ClipboardChannel.Outgoing readAndroidCopy(ClipData clip, File spool, java.util.function.BooleanSupplier current)
+            throws IOException {
+        ClipboardChannel.Outgoing copy = new ClipboardChannel.Outgoing();
+        String text = null;
+        String html = null;
+        ArrayList<Uri> uris = new ArrayList<>();
+        for (int i = 0; i < clip.getItemCount(); i++) {
+            ClipData.Item item = clip.getItemAt(i);
+            if (item.getUri() != null && "content".equals(item.getUri().getScheme())) {
+                uris.add(item.getUri());
+                continue;
+            }
+            if (text == null && item.getText() != null) text = item.getText().toString();
+            if (html == null && item.getHtmlText() != null) html = item.getHtmlText();
+        }
+        if (text == null && html != null) text = plainTextOf(html);
+        if (text != null) copy.items.add(new ClipboardChannel.Outgoing.Item(ClipboardAssembly.TEXT, text.getBytes(StandardCharsets.UTF_8)));
+        if (html != null) copy.items.add(new ClipboardChannel.Outgoing.Item(ClipboardAssembly.HTML, html.getBytes(StandardCharsets.UTF_8)));
+        android.content.ContentResolver resolver = getContentResolver();
+        java.util.HashSet<String> taken = new java.util.HashSet<>();
+        for (Uri uri : uris) {
+            if (!current.getAsBoolean()) return null;
+            String mime = resolver.getType(uri);
+            String name = null;
+            long size = -1;
+            try (android.database.Cursor cursor = resolver.query(uri,
+                    new String[]{android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE}, null, null, null)) {
+                if (cursor != null && cursor.moveToFirst()) {
+                    int nameColumn = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME);
+                    int sizeColumn = cursor.getColumnIndex(android.provider.OpenableColumns.SIZE);
+                    if (nameColumn >= 0 && !cursor.isNull(nameColumn)) name = cursor.getString(nameColumn);
+                    if (sizeColumn >= 0 && !cursor.isNull(sizeColumn)) size = cursor.getLong(sizeColumn);
+                }
+            } catch (RuntimeException ex) {
+                Log.w(LOG_TAG, "clipboard item query failed: " + ex);
+            }
+            if (size < 0) {
+                try (android.content.res.AssetFileDescriptor descriptor = resolver.openAssetFileDescriptor(uri, "r")) {
+                    if (descriptor != null) size = descriptor.getLength();
+                } catch (IOException | RuntimeException ex) {
+                    Log.w(LOG_TAG, "clipboard item size unknown: " + ex);
+                }
+            }
+            String fallback = "file" + extensionFor(mime);
+            String path = ClipboardAssembly.uniqueName(ClipboardAssembly.safeFileName(name, fallback), taken);
+            ClipboardChannel.Outgoing.Opener opener;
+            if (size >= 0) {
+                opener = () -> {
+                    InputStream in = resolver.openInputStream(uri);
+                    if (in == null) throw new IOException("cannot open " + path);
+                    return in;
+                };
+            } else {
+                // Unknown length: spool it so the announced size is exact.
+                File spooled = new File(spool, Integer.toString(taken.size()));
+                if (!spool.isDirectory() && !spool.mkdirs()) throw new IOException("cannot create the clipboard spool folder");
+                try (InputStream in = resolver.openInputStream(uri); FileOutputStream out = new FileOutputStream(spooled)) {
+                    if (in == null) throw new IOException("cannot open " + path);
+                    byte[] buffer = new byte[64 << 10];
+                    for (int n; (n = in.read(buffer)) > 0; ) {
+                        if (!current.getAsBoolean()) return null;
+                        out.write(buffer, 0, n);
+                    }
+                }
+                size = spooled.length();
+                opener = () -> new java.io.FileInputStream(spooled);
+            }
+            if (uris.size() == 1 && ClipboardAssembly.PNG.equals(mime) && size <= CLIPBOARD_IMAGE_ITEM_MAX) {
+                // A lone screenshot or picture also pastes as an image in Work PC apps.
+                try (InputStream in = opener.open()) {
+                    java.io.ByteArrayOutputStream png = new java.io.ByteArrayOutputStream((int) size);
+                    byte[] buffer = new byte[64 << 10];
+                    for (int n; (n = in.read(buffer)) > 0; ) png.write(buffer, 0, n);
+                    copy.items.add(new ClipboardChannel.Outgoing.Item(ClipboardAssembly.PNG, png.toByteArray()));
+                } catch (IOException | RuntimeException ex) {
+                    Log.w(LOG_TAG, "clipboard image read failed: " + ex);
+                }
+            }
+            copy.files.add(new ClipboardChannel.Outgoing.File(path, false, size, opener));
+        }
+        return copy;
+    }
+
+    /** A file extension for a MIME type, with its dot, or "". */
+    private static String extensionFor(String mime) {
+        if (mime == null) return "";
+        String ext = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime);
+        return ext == null || ext.isEmpty() ? "" : "." + ext;
+    }
+
+    /**
+     * Main thread: puts a copy from the Work PC on the Android clipboard (text and HTML first,
+     * then the image and files as content URIs) and says what was copied.
+     */
+    private void applyClipboardCopy(ClipboardLink from, ClipboardAssembly.Copy copy) {
+        if (from != clipboardLink || !clipboardSyncOn) return;
+        String plain = copy.text;
+        if (copy.html != null && plain == null) plain = plainTextOf(copy.html);
+        ArrayList<ClipData.Item> uriItems = new ArrayList<>();
+        LinkedHashSet<String> uriMimes = new LinkedHashSet<>();
+        try {
+            if (copy.image != null) {
+                uriItems.add(new ClipData.Item(ClipboardFileProvider.uriFor(this, copy.image)));
+                uriMimes.add(ClipboardAssembly.PNG);
+            }
+            for (ClipboardAssembly.Entry entry : copy.files) {
+                if (entry.dir) continue;
+                uriItems.add(new ClipData.Item(ClipboardFileProvider.uriFor(this, entry.file)));
+                uriMimes.add(ClipboardFileProvider.mimeType(entry.file.getName()));
+            }
+        } catch (IOException ex) {
+            copy.failure = ex.getMessage();
+            showClipboardNotice(ClipboardAssembly.statusText(copy), AUDIO_NOTICE_MS);
+            return;
+        }
+        ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (clipboard == null) {
+            copy.failure = "this device has no clipboard";
+        } else if (plain != null || !uriItems.isEmpty()) {
+            // Android's clipboard travels through Binder (about 1 MB); when it refuses the whole
+            // copy, try without the formatting, then without the text.
+            ArrayList<String[]> tries = new ArrayList<>();
+            if (plain != null && copy.html != null) tries.add(new String[]{plain, copy.html});
+            if (plain != null) tries.add(new String[]{plain, null});
+            if (!uriItems.isEmpty()) tries.add(new String[]{null, null});
+            RuntimeException refused = null;
+            for (String[] attempt : tries) {
+                ClipData clip = buildClip(attempt[0], attempt[1], uriItems, uriMimes, copy.sensitive);
+                try {
+                    clipboard.setPrimaryClip(clip);
+                    lastClipDigest = clipDigest(clip);
+                    refused = null;
+                    if (copy.html != null && attempt[1] == null) {
+                        copy.skipped.add("the formatting (too large for the Android clipboard)");
+                        copy.html = null;
+                    }
+                    if (plain != null && attempt[0] == null) {
+                        copy.skipped.add("the text (too large for the Android clipboard)");
+                        copy.text = null;
+                        copy.html = null;
+                    }
+                    break;
+                } catch (RuntimeException ex) {
+                    refused = ex;
+                }
+            }
+            if (refused != null) {
+                Log.w(LOG_TAG, "clipboard copy refused: " + refused);
+                copy.failure = "Android refused it (too large for the Android clipboard)";
+            }
+        }
+        String text = ClipboardAssembly.statusText(copy);
+        Log.i(LOG_TAG, "clipboard sync: " + text);
+        showClipboardNotice(text, AUDIO_NOTICE_MS);
+    }
+
+    private static ClipData buildClip(String plain, String html, List<ClipData.Item> uriItems,
+                                      LinkedHashSet<String> uriMimes, boolean sensitive) {
+        ArrayList<ClipData.Item> items = new ArrayList<>();
+        LinkedHashSet<String> mimes = new LinkedHashSet<>();
+        if (html != null) {
+            items.add(new ClipData.Item(plain, html));
+            mimes.add(ClipDescription.MIMETYPE_TEXT_HTML);
+            mimes.add(ClipDescription.MIMETYPE_TEXT_PLAIN);
+        } else if (plain != null) {
+            items.add(new ClipData.Item(plain));
+            mimes.add(ClipDescription.MIMETYPE_TEXT_PLAIN);
+        }
+        items.addAll(uriItems);
+        mimes.addAll(uriMimes);
+        ClipDescription description = new ClipDescription("Work PC clipboard", mimes.toArray(new String[0]));
+        if (sensitive && Build.VERSION.SDK_INT >= 24) {
+            // The Work PC's password manager marked it private: keep it out of previews.
+            android.os.PersistableBundle extras = new android.os.PersistableBundle();
+            extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
+            description.setExtras(extras);
+        }
+        ClipData clip = new ClipData(description, items.get(0));
+        for (int i = 1; i < items.size(); i++) clip.addItem(items.get(i));
+        return clip;
+    }
+
+    /** Readable text of an HTML document, without its head, styles or scripts. */
+    @SuppressWarnings("deprecation")
+    private static String plainTextOf(String html) {
+        String body = html.replaceAll("(?is)<(head|style|script)\\b.*?</\\1\\s*>", "");
+        CharSequence text = Build.VERSION.SDK_INT >= 24
+                ? Html.fromHtml(body, Html.FROM_HTML_MODE_LEGACY)
+                : Html.fromHtml(body);
+        return text.toString().trim();
+    }
+
+    /** Main thread: shows a clipboard notice at the start of the status line for {@code durationMs}. */
+    private void showClipboardNotice(String text, long durationMs) {
+        clipboardNotice = text;
+        clipboardNoticeUntil = SystemClock.elapsedRealtime() + durationMs;
+        if (phase == Phase.LIVE || phase == Phase.LEGACY) {
+            refreshStatusLine();
+        } else if (durationMs >= AUDIO_NOTICE_MS) {
+            Toast.makeText(this, text, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /** Main thread: the clipboard channel finished its handshake. */
+    private void onClipboardChannelOpened(ClipboardLink link) {
+        if (link != clipboardLink) return;
+        clipboardChannelOpen = true;
+        Log.i(LOG_TAG, "clipboard channel open");
+        updateControls();
+        // A copy made here while the channel was down goes now.
+        checkAndroidClipboard();
+    }
+
+    /** Main thread: the clipboard channel closed; it reopens by itself while the session lasts. */
+    private void onClipboardChannelClosed(ClipboardLink link) {
+        if (link != clipboardLink) return;
+        clipboardChannelOpen = false;
+        updateControls();
+    }
+
+    /** Main thread: the clipboard channel could not be opened (reported once per streak). */
+    private void onClipboardUnavailable(ClipboardLink link, Throwable error) {
+        if (link != clipboardLink) return;
+        String detail = message(error);
+        String text = detail.contains("confirm clipboard")
+                ? "Clipboard sync needs a newer DeskFerry relay; the screen is not affected."
+                : error instanceof LiveScreenProtocol.PasswordMismatchException
+                ? "Clipboard sync failed: " + PASSWORD_MISMATCH_MESSAGE + "."
+                : "Clipboard sync is unavailable (" + detail + "); retrying.";
+        showClipboardNotice(text, AUDIO_NOTICE_MS);
+    }
+
+    /**
+     * The session's clipboard channel: a relay connection of its own for the {@code clipboard}
+     * service, reopened with a growing delay (2 s to 30 s) while the screen session lasts.
+     */
+    private final class ClipboardLink implements ClipboardChannel.Listener {
+        private final Session session;
+        private final String token;
+        private final byte[] psk;
+        private final Object sleepLock = new Object();
+        private volatile boolean closed;
+        private volatile ClipboardChannel channel;
+        private volatile ResumableRelayStream stream;
+
+        ClipboardLink(Session session, String token, byte[] psk) {
+            this.session = session;
+            this.token = token;
+            this.psk = psk;
+        }
+
+        void start() {
+            Thread thread = new Thread(this::loop, "DeskFerryClipboard");
+            thread.setDaemon(true);
+            thread.start();
+        }
+
+        /** The open channel, or null. Any thread. */
+        ClipboardChannel channel() {
+            ClipboardChannel value = channel;
+            return value != null && value.isOpen() ? value : null;
+        }
+
+        void close() {
+            closed = true;
+            ClipboardChannel value = channel;
+            if (value != null) value.close();
+            ResumableRelayStream relay = stream;
+            if (relay != null) relay.close();
+            synchronized (sleepLock) {
+                sleepLock.notifyAll();
+            }
+        }
+
+        private boolean live() {
+            return !closed && session.current();
+        }
+
+        private void loop() {
+            long delay = 2000;
+            boolean reported = false;
+            while (live()) {
+                long started = SystemClock.elapsedRealtime();
+                Exception failure = null;
+                try {
+                    runOnce();
+                } catch (Exception ex) {
+                    failure = ex;
+                }
+                if (!live()) return;
+                mainHandler.post(() -> onClipboardChannelClosed(this));
+                if (failure != null) {
+                    Log.w(LOG_TAG, "clipboard channel failed: " + message(failure));
+                    if (!reported) {
+                        reported = true;
+                        Exception reportedFailure = failure;
+                        mainHandler.post(() -> onClipboardUnavailable(this, reportedFailure));
+                    }
+                }
+                if (SystemClock.elapsedRealtime() - started > 60_000) {
+                    delay = 2000;
+                    reported = false;
+                }
+                synchronized (sleepLock) {
+                    if (closed) return;
+                    try {
+                        sleepLock.wait(delay);
+                    } catch (InterruptedException ex) {
+                        return;
+                    }
+                }
+                delay = Math.min(delay * 2, 30_000);
+            }
+        }
+
+        private void runOnce() throws Exception {
+            StreamPipe pipe = new StreamPipe();
+            ResumableRelayStream relay = new ResumableRelayStream(relayHost, "clipboard",
+                    data -> pipe.write(ByteString.of(data)),
+                    termination -> pipe.close(new EOFException("clipboard relay stream ended: " + termination)));
+            stream = relay;
+            ClipboardChannel created = null;
+            try {
+                if (closed) return;
+                relay.connect();
+                ClipboardAssembly receiver = new ClipboardAssembly(ClipboardFileProvider.root(ScreenViewerActivity.this));
+                created = new ClipboardChannel(psk, token, pipe, relay::write, receiver, this, SystemClock::elapsedRealtime);
+                channel = created;
+                if (closed) return;
+                created.run(clipboardSyncWanted);
+            } finally {
+                channel = null;
+                if (created != null) created.close();
+                relay.close();
+                pipe.close();
+            }
+        }
+
+        @Override
+        public void opened() {
+            mainHandler.post(() -> onClipboardChannelOpened(this));
+        }
+
+        @Override
+        public void received(ClipboardAssembly.Copy copy) {
+            mainHandler.post(() -> applyClipboardCopy(this, copy));
+        }
+
+        @Override
+        public void receiveFailed(String summary, String error) {
+            mainHandler.post(() -> {
+                if (this != clipboardLink) return;
+                Log.w(LOG_TAG, "clipboard sync: could not receive " + summary + ": " + error);
+                showClipboardNotice("Could not copy " + summary + " from the Work PC: " + error + ".", AUDIO_NOTICE_MS);
+            });
+        }
+
+        @Override
+        public void progress(boolean outgoing, String summary, long done, long total) {
+            String text = ClipboardAssembly.progressText(outgoing, summary, done, total);
+            mainHandler.post(() -> {
+                if (this == clipboardLink) showClipboardNotice(text, CLIPBOARD_PROGRESS_NOTICE_MS);
+            });
+        }
+
+        @Override
+        public void applied(String summary) {
+            mainHandler.post(() -> {
+                if (this == clipboardLink) showClipboardNotice("Copied " + summary + " to the Work PC.", AUDIO_NOTICE_MS);
+            });
+        }
+
+        @Override
+        public void failed(String summary, String error) {
+            mainHandler.post(() -> {
+                if (this != clipboardLink) return;
+                Log.w(LOG_TAG, "clipboard sync: the Work PC did not take " + summary + ": " + error);
+                showClipboardNotice("Could not copy " + summary + " to the Work PC. " + describeError(error), AUDIO_NOTICE_MS);
+            });
         }
     }
 

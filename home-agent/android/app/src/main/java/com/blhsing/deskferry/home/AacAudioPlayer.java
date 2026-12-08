@@ -18,7 +18,7 @@ import java.util.List;
  * playback run on this player's own thread. A short prefill absorbs network jitter, and audio is
  * dropped rather than delayed once more than {@link #MAX_QUEUED_MS} is waiting.
  */
-final class AacAudioPlayer {
+final class AacAudioPlayer implements ScreenAudio {
     private static final String LOG_TAG = "DeskFerryScreen";
     static final String MIME = "audio/mp4a-latm";
     /** Drop audio above this much queued (frames waiting plus PCM in the track). */
@@ -82,7 +82,8 @@ final class AacAudioPlayer {
     }
 
     /** Queues the ADTS frames of one audio record. Any thread; never blocks for long. */
-    void offer(byte[] data, int offset, int length) {
+    @Override
+    public void offer(byte[] data, int offset, int length) {
         if (closed) return;
         List<byte[]> frames = AdtsFrames.split(data, offset, length);
         if (frames.isEmpty()) return;
@@ -94,7 +95,8 @@ final class AacAudioPlayer {
     }
 
     /** Stops playback; the player thread releases the codec and track. Any thread. */
-    void close() {
+    @Override
+    public void close() {
         closed = true;
         synchronized (lock) {
             pending.clear();

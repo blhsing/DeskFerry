@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"deskferry/internal/aacenc"
 	"deskferry/internal/mfcodec"
 	"deskferry/internal/winaudio"
 )
@@ -130,5 +131,16 @@ func (e *aacTierEncoder) Close() { e.close() }
 // newOwnAACTierEncoder opens DeskFerry's own AAC encoder, for the tiers
 // Media Foundation cannot encode (256 kbit/s and the low tiers).
 func newOwnAACTierEncoder(tier AudioTier) (AudioTierEncoder, error) {
-	return nil, fmt.Errorf("%s needs DeskFerry's own AAC encoder", tier.Name)
+	encoder, err := aacenc.NewEncoder(tier.Rate, tier.Channels, tier.Bitrate)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", tier.Name, err)
+	}
+	return &aacTierEncoder{tier: tier, close: func() {}, encode: func(pcm []byte) ([]byte, error) {
+		frames, err := encoder.Encode(bytesToSamples(pcm))
+		var out []byte
+		for _, frame := range frames {
+			out = append(out, frame...)
+		}
+		return out, err
+	}}, nil
 }

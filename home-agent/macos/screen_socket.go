@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"image/png"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -42,6 +43,9 @@ const (
 	// pageAudioBacklog leaves room in the send queue for frames: sound is
 	// dropped, never queued behind a page that has fallen behind.
 	pageAudioBacklog = pageSendBacklog / 2
+	// pageAudioRecord carries one tagged audio record (adaptive audio) to
+	// the page, as the Work PC sent it.
+	pageAudioRecord = 0x06
 )
 
 type pageMessage struct {
@@ -75,7 +79,20 @@ type macScreenSocket struct {
 	// soundOff says the page turned the Work PC's sound off; micOn says the
 	// Work PC accepted this page's microphone for the current control.
 	soundOff bool
-	micOn    bool
+	// audioCodecs lists the tier formats the page decodes; empty keeps the
+	// fixed AAC stream.
+	audioCodecs []string
+	// audioQuality is the page's sound quality choice (an AudioTiers name
+	// or screenview.AudioQualityAdaptive); sessionAdaptive says the current
+	// session uses adaptive audio, where the choice applies.
+	audioQuality    string
+	sessionAdaptive bool
+	micOn           bool
+	// clipSyncOff says the page turned clipboard sync off; watchCancel stops
+	// the pasteboard watcher running for watchClient's session.
+	clipSyncOff bool
+	watchCancel context.CancelFunc
+	watchClient *screenview.LiveClient
 }
 
 func (c *macUIController) serveScreenSocket(w http.ResponseWriter, r *http.Request) {
@@ -85,15 +102,16 @@ func (c *macUIController) serveScreenSocket(w http.ResponseWriter, r *http.Reque
 	}
 	ws.SetReadLimit(8 << 20)
 	socket := &macScreenSocket{
-		controller: c,
-		ws:         ws,
-		send:       make(chan pageMessage, pageSendBacklog),
-		done:       make(chan struct{}),
-		phase:      "idle",
-		status:     "Ready",
-		sentShape:  make(map[uint32]bool),
-		stats:      map[string]float64{},
-		minFPS:     screenview.DefaultMinFPS,
+		controller:   c,
+		ws:           ws,
+		send:         make(chan pageMessage, pageSendBacklog),
+		done:         make(chan struct{}),
+		phase:        "idle",
+		status:       "Ready",
+		sentShape:    make(map[uint32]bool),
+		stats:        map[string]float64{},
+		minFPS:       screenview.DefaultMinFPS,
+		audioQuality: screenview.AudioQualityAdaptive,
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
@@ -118,6 +136,8 @@ func (c *macUIController) serveScreenSocket(w http.ResponseWriter, r *http.Reque
 			MinFPS *int                    `json:"min_fps"`
 			Value  *int                    `json:"value"`
 			Video  bool                    `json:"video"`
+			Codecs []string                `json:"codecs"`
+			Tier   string                  `json:"tier"`
 		}
 		if json.Unmarshal(data, &message) != nil {
 			continue
@@ -129,6 +149,14 @@ func (c *macUIController) serveScreenSocket(w http.ResponseWriter, r *http.Reque
 			socket.mu.Lock()
 			socket.video = message.Video
 			socket.mu.Unlock()
+		}
+		if message.Type == "audio_codecs" {
+			socket.setAudioCodecs(message.Codecs)
+			continue
+		}
+		if message.Type == "audio_quality" {
+			socket.setAudioQuality(ctx, socket.currentClient(), message.Tier)
+			continue
 		}
 		if message.Type == "min_fps" && message.Value != nil {
 			socket.setMinFPS(*message.Value)
@@ -225,21 +253,31 @@ func (s *macScreenSocket) queueJSON(value any) {
 }
 
 func (s *macScreenSocket) pushState() {
+	destination := s.controller.destinationName()
 	s.mu.Lock()
-	state := map[string]any{"type": "state", "phase": s.phase, "status": s.status, "stats": s.stats}
+	state := map[string]any{"type": "state", "phase": s.phase, "status": s.status, "stats": s.stats, "destination": destination}
 	client := s.client
 	s.mu.Unlock()
+	controlActive := false
 	if client != nil {
 		status := client.Status()
+		controlActive = status.ControlActive
 		state["control_allowed"] = status.ControlAllowed && !client.Legacy()
 		state["control_active"] = status.ControlActive
 		state["width"], state["height"] = status.Width, status.Height
 		state["desktop"], state["locked"], state["foreground_title"] = status.Desktop, status.Locked, status.ForegroundTitle
 		state["audio"] = !client.Legacy() && client.HasCapability(screenview.CapabilityAudio)
 		state["mic"] = !client.Legacy() && client.HasCapability(screenview.CapabilityMic)
+		state["audio_tier"] = status.AudioTier
+		state["clipboard_sync"] = !client.Legacy() && client.HasCapability(screenview.CapabilityClipboardSync)
+		state["clipboard_channel"] = !client.Legacy() && client.ClipboardAvailable()
 	}
+	s.updateClipboardWatch(client, controlActive)
 	s.mu.Lock()
 	state["sound"] = !s.soundOff
+	state["audio_qualities"] = audioQualities(s.audioCodecs)
+	state["audio_quality"] = s.audioQuality
+	state["clipboard_sync_on"] = !s.clipSyncOff
 	state["mic_active"] = client != nil && s.client == client && s.micOn
 	s.mu.Unlock()
 	s.queueJSON(state)
@@ -256,8 +294,9 @@ func (s *macScreenSocket) fail(err error) {
 	s.queueJSON(map[string]string{"type": "error", "error": err.Error()})
 }
 
-// failFor reports a failed page command and names it ("sound" or "mic"), so
-// the page can tell which toggle the error belongs to.
+// failFor reports a failed page command or background action and names it
+// ("sound", "mic", "clipboard_sync" or "clipboard"), so the page can tell
+// which control the error belongs to.
 func (s *macScreenSocket) failFor(command string, err error) {
 	s.queueJSON(map[string]string{"type": "error", "error": err.Error(), "for": command})
 }
@@ -322,20 +361,12 @@ func (s *macScreenSocket) handle(ctx context.Context, kind string, seq uint64, e
 		call(screenview.Command{Cmd: "sas"}, nil)
 	case "refresh":
 		call(screenview.Command{Cmd: "refresh", Keyframe: true}, nil)
-	case "clipboard_get":
-		call(screenview.Command{Cmd: "clipboard_get"}, func(raw json.RawMessage) {
-			var result struct {
-				Text string `json:"text"`
-			}
-			_ = json.Unmarshal(raw, &result)
-			s.queueJSON(map[string]string{"type": "clipboard", "text": result.Text})
-		})
-	case "clipboard_set":
-		call(screenview.Command{Cmd: "clipboard_set", Text: text}, nil)
 	case "sound":
 		s.setSound(ctx, client, enable)
 	case "mic":
 		s.setMic(ctx, client, enable)
+	case "clipboard_sync":
+		s.setClipboardSync(ctx, client, enable)
 	}
 }
 
@@ -417,6 +448,7 @@ func (s *macScreenSocket) runSession(ctx context.Context, cfg config, reconnecti
 	s.mu.Lock()
 	minFPS := s.minFPS
 	video := s.video
+	audioCodecs := append([]string(nil), s.audioCodecs...)
 	s.unacked, s.dropping = 0, false
 	s.sentShape = make(map[uint32]bool)
 	s.mu.Unlock()
@@ -431,6 +463,14 @@ func (s *macScreenSocket) runSession(ctx context.Context, cfg config, reconnecti
 		OnStatus:         s.onStatus,
 		OnCursor:         s.forwardCursor,
 		OnAudio:          s.forwardAudio,
+		AudioCodecs:      audioCodecs,
+		OnAudioRecord:    s.audioRecordHandler(audioCodecs),
+		OnClipboard:      s.onClipboard,
+		OnClipboardEvent: s.onClipboardEvent,
+		DialClipboard: func(dialCtx context.Context) (io.ReadWriteCloser, error) {
+			return dialClipboard(dialCtx, cfg)
+		},
+		ClipboardFilesDir: newReceivedCopyDir,
 	})
 	if err != nil {
 		_ = conn.Close()
@@ -449,6 +489,9 @@ func (s *macScreenSocket) runSession(ctx context.Context, cfg config, reconnecti
 	s.needKey = true
 	s.micOn = false
 	soundOff := s.soundOff
+	s.sessionAdaptive = len(audioCodecs) > 0 && !client.Legacy()
+	audioQuality := s.audioQuality
+	clipSyncOff := s.clipSyncOff
 	s.mu.Unlock()
 	s.controller.setScreenClient(client)
 	if soundOff && !client.Legacy() && client.HasCapability(screenview.CapabilityAudio) {
@@ -457,6 +500,24 @@ func (s *macScreenSocket) runSession(ctx context.Context, cfg config, reconnecti
 			callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
 			_ = client.SetAudio(callCtx, false)
+		}()
+	}
+	if audioQuality != screenview.AudioQualityAdaptive && len(audioCodecs) > 0 && !client.Legacy() {
+		// Every session starts adaptive; this page chose a fixed quality.
+		go func() {
+			callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			if err := client.SetAudioQuality(callCtx, audioQuality); err != nil && s.currentClient() == client {
+				s.failFor("audio_quality", err)
+			}
+		}()
+	}
+	if clipSyncOff && !client.Legacy() && client.HasCapability(screenview.CapabilityClipboardSync) {
+		// The Work PC starts clipboard sync with every session; this page has it off.
+		go func() {
+			callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			_ = client.SetClipboardSync(callCtx, false)
 		}()
 	}
 	switch {

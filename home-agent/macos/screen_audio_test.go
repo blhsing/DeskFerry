@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"slices"
 	"testing"
 
 	"deskferry/internal/screenview"
@@ -43,5 +44,36 @@ func TestParsePageMic(t *testing.T) {
 		if ok && !bytes.Equal(pcm, tc.data[1:]) {
 			t.Errorf("%s: pcm mismatch", tc.name)
 		}
+	}
+}
+
+func TestPageAudioCodecs(t *testing.T) {
+	got := pageAudioCodecs([]string{"aac", "opus", "flac", "aac", ""})
+	if len(got) != 2 || got[0] != "aac" || got[1] != "flac" {
+		t.Fatalf("codecs = %q", got)
+	}
+	if pageAudioCodecs(nil) != nil {
+		t.Fatal("no codecs should stay nil")
+	}
+}
+
+func TestEncodePageAudioRecord(t *testing.T) {
+	record := []byte{4, 0, 1, 0, 0, 0, 0, 0, 0, 0, 9, 0xAA}
+	got := encodePageAudioRecord(record)
+	if got[0] != pageAudioRecord || string(got[1:]) != string(record) {
+		t.Fatalf("message = %x", got)
+	}
+}
+
+func TestAudioQualities(t *testing.T) {
+	if got := audioQualities(nil); len(got) != 0 {
+		t.Fatalf("no codecs gave %q", got)
+	}
+	got := audioQualities([]string{"aac"})
+	if got[0] != screenview.AudioQualityAdaptive || slices.Contains(got, "lossless") || !slices.Contains(got, "AAC 32k mono") {
+		t.Fatalf("aac gave %q", got)
+	}
+	if all := audioQualities([]string{"aac", "flac"}); len(all) != len(screenview.AudioTiers)+1 || all[1] != "lossless" {
+		t.Fatalf("aac+flac gave %q", all)
 	}
 }

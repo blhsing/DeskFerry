@@ -35,5 +35,12 @@
             android:name=".TunnelService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- Files and images copied on the Work PC; apps get them only through clipboard URI grants. -->
+        <provider
+            android:name=".ClipboardFileProvider"
+            android:authorities="${applicationId}.clipboard"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

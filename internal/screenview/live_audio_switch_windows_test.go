@@ -15,7 +15,7 @@ import (
 // the same overlap as a session, and decodes it as the Windows viewer does.
 // The played sound must have no gap and no audible jump.
 func TestRealTierSwitchesAreSeamless(t *testing.T) {
-	tiers := []AudioTier{AudioTiers[0], AudioTiers[2], AudioTiers[5], AudioTiers[0]}
+	tiers := []AudioTier{AudioTiers[0], AudioTiers[1], AudioTiers[2], AudioTiers[6], AudioTiers[7], AudioTiers[5], AudioTiers[0]}
 	var played []int16
 	receiver := NewAudioReceiver(func(tag byte, data []byte) (AudioStreamDecoder, error) {
 		if tag == AudioTagFLACConfig {
@@ -38,7 +38,7 @@ func TestRealTierSwitchesAreSeamless(t *testing.T) {
 		until   int
 	}
 	var streams []*live
-	const chunk, total, every = 480, 48000 * 8, 48000 * 2
+	const chunk, total, every = 480, 48000 * 14, 48000 * 2
 	overlap := 48 * int(audioOverlap.Milliseconds())
 	next := 0
 	chirp := func(start, frames int) []byte {
@@ -98,11 +98,15 @@ func TestRealTierSwitchesAreSeamless(t *testing.T) {
 	if frames < total-12000 {
 		t.Fatalf("played %d frames of %d: audio was lost", frames, total)
 	}
-	natural := 2 * math.Pi * (300 + 80*8) / 48000 * 9000
+	natural := 2 * math.Pi * (300 + 80*float64(total)/48000) / 48000 * 9000
 	worst := 0.0
+	worstAt := 0
 	for i := 6000; i < frames; i++ {
-		worst = max(worst, math.Abs(float64(played[2*i])-float64(played[2*(i-1)])))
+		if step := math.Abs(float64(played[2*i]) - float64(played[2*(i-1)])); step > worst {
+			worst, worstAt = step, i
+		}
 	}
+	t.Logf("largest step at frame %d (%.2f s; tiers switch every %d s)", worstAt, float64(worstAt)/48000, every/48000)
 	t.Logf("played %d of %d frames; largest step %.0f (chirp's own %.0f)", frames, total, worst, natural)
 	if worst > natural*2.5 {
 		t.Fatalf("a switch was audible: a step of %.0f", worst)

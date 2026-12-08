@@ -15,8 +15,7 @@
   <symbol id="i-pointer" viewBox="0 0 16 16"><path d="M3 2.5l9.5 4.1-3.9 1.5L7.1 12zM9.3 9.3l3.2 3.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-keyboard" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="4" width="13" height="8" rx="1.5"/><path d="M4.4 7h.01M6.8 7h.01M9.2 7h.01M11.6 7h.01M5.2 9.5h5.6"/></g></symbol>
   <symbol id="i-chev" viewBox="0 0 16 16"><path d="M4.5 6.5L8 10l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
-  <symbol id="i-clip-send" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5H4.5A1.5 1.5 0 0 0 3 5v7a1.5 1.5 0 0 0 1.5 1.5h7A1.5 1.5 0 0 0 13 12V5a1.5 1.5 0 0 0-1.5-1.5H10"/><rect x="6" y="2.2" width="4" height="2.6" rx=".8"/><path d="M8 11.3V7.2M6.2 8.9L8 7.1l1.8 1.8"/></g></symbol>
-  <symbol id="i-clip-get" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5H4.5A1.5 1.5 0 0 0 3 5v7a1.5 1.5 0 0 0 1.5 1.5h7A1.5 1.5 0 0 0 13 12V5a1.5 1.5 0 0 0-1.5-1.5H10"/><rect x="6" y="2.2" width="4" height="2.6" rx=".8"/><path d="M8 7.1v4.1M6.2 9.5L8 11.3l1.8-1.8"/></g></symbol>
+  <symbol id="i-clip-sync" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5H4.5A1.5 1.5 0 0 0 3 5v7a1.5 1.5 0 0 0 1.5 1.5h2.2M10 3.5h1.5A1.5 1.5 0 0 1 13 5v1.6"/><rect x="6" y="2.2" width="4" height="2.6" rx=".8"/><path d="M13.7 11.2a2.6 2.6 0 1 1-2.6-2.6h.7M10.6 7.4l1.2 1.2-1.2 1.2"/></g></symbol>
   <symbol id="i-minus" viewBox="0 0 16 16"><path d="M4 8h8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
   <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 4v8M4 8h8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
   <symbol id="i-fit" viewBox="0 0 16 16"><path d="M2.5 6V3.5a1 1 0 0 1 1-1H6M10 2.5h2.5a1 1 0 0 1 1 1V6M13.5 10v2.5a1 1 0 0 1-1 1H10M6 13.5H3.5a1 1 0 0 1-1-1V10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></symbol>
@@ -63,8 +62,10 @@
 
     <div class="seg" id="controlTools" role="group" aria-label="Control tools" hidden>
       <button type="button" id="sasBtn" title="Send Ctrl+Alt+Del to the Work PC">Ctrl+Alt+Del</button>
-      <button type="button" id="clipSendBtn" title="Send this Mac's clipboard text to the Work PC" aria-label="Send clipboard"><svg class="ico" aria-hidden="true"><use href="#i-clip-send"/></svg><span class="lbl opt">Send clipboard</span></button>
-      <button type="button" id="clipGetBtn" title="Copy the Work PC's clipboard text to this Mac" aria-label="Get clipboard"><svg class="ico" aria-hidden="true"><use href="#i-clip-get"/></svg><span class="lbl opt">Get clipboard</span></button>
+    </div>
+
+    <div class="seg" id="clipTools" role="group" aria-label="Clipboard">
+      <button type="button" id="clipSyncBtn" aria-pressed="true" aria-disabled="true" aria-label="Sync clipboard" title="Copies both ways while you control the Work PC: what you copy here goes to the Work PC, and what is copied there comes here. Text, images, files and Excel cells."><svg class="ico" aria-hidden="true"><use href="#i-clip-sync"/></svg><span class="lbl opt">Sync clipboard</span></button>
     </div>
 
     <div class="seg" id="audioTools" role="group" aria-label="Audio">
@@ -86,6 +87,11 @@
     </div>
     <datalist id="min-fps-levels"><option>0 (lossless)</option><option>15</option><option>24</option><option>30</option><option>45</option><option>60</option></datalist>
     <datalist id="zoom-levels"><option>Auto Fit</option><option>25%</option><option>50%</option><option>75%</option><option>100%</option><option>125%</option><option>150%</option><option>200%</option><option>300%</option><option>400%</option></datalist>
+
+    <div class="seg zoom" role="group" aria-label="Sound quality">
+      <span class="lbl">Sound</span>
+      <select id="soundQuality" aria-label="Sound quality" title="Adaptive follows the connection; or keep the Work PC's sound at one quality"><option value="adaptive">Adaptive</option></select>
+    </div>
 
     <div class="seg" role="group" aria-label="View">
       <button type="button" id="refreshBtn" title="Redraw the whole screen" aria-label="Refresh screen"><svg class="ico" aria-hidden="true"><use href="#i-refresh"/></svg></button>
@@ -129,12 +135,15 @@
   <span class="status-title" id="foreground" hidden></span>
   <span class="spacer"></span>
   <span class="hint" id="hint" hidden></span>
+  <span class="clip-status" id="clipStatus" role="status" hidden></span>
   <span class="stat" id="statSize" title="Work PC screen size">—</span>
   <span class="stat" id="statFps" title="Frames shown per second">— fps</span>
   <span class="stat" id="statRate" title="Screen data rate">— kbps</span>
   <span class="stat" id="statQuality" title="Image quality">—</span>
+  <span class="stat" id="statAudio" hidden></span>
 </footer>
 
+<script src="static/audio_tiers.js"></script>
 <script src="static/screen.js"></script>
 </body>
 </html>

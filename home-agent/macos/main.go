@@ -264,6 +264,7 @@ func main() {
 		return
 	}
 	if uiMode {
+		cleanClipboardCacheAtStartup()
 		if err := runMacUI(ctx, cfg, openRDP); err != nil && ctx.Err() == nil {
 			log.Fatal(err)
 		}
@@ -484,7 +485,8 @@ func dialRelayService(ctx context.Context, cfg config, service string) (net.Conn
 			ws, err := tunnel.DialMessageConnWithHeaders(attemptCtx, relayAddr, cfg.Proxy, tunnel.RoleClient, "", headers)
 			ready := tunnel.SessionReadyInfo{}
 			if err == nil {
-				if service == tunnel.ServiceScreen {
+				// Older relays map unknown services to RDP: require the echo.
+				if service == tunnel.ServiceScreen || service == tunnel.ServiceClipboard {
 					ready, err = tunnel.AwaitSessionReadyCompatibleServiceInfo(attemptCtx, ws, service)
 				} else {
 					ready, err = tunnel.AwaitSessionReadyCompatibleInfo(attemptCtx, ws)

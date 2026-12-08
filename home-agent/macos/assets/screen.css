@@ -133,6 +133,14 @@ button:focus-visible, .btn:focus-visible, summary:focus-visible, input:focus-vis
 .zoom input:hover { border-color: var(--border-strong); }
 .zoom input:focus { outline: none; border-color: var(--primary); box-shadow: var(--focus); }
 .zoom input::-webkit-calendar-picker-indicator { display: none !important; }
+/* A native select sizes itself to its longest option. */
+.zoom select {
+  height: 30px; padding: 0 4px; font: inherit; font-size: 13px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 6px; color: var(--text);
+}
+.zoom select:hover { border-color: var(--border-strong); }
+.zoom select:focus { outline: none; border-color: var(--primary); box-shadow: var(--focus); }
+.zoom select:disabled { opacity: .5; cursor: not-allowed; }
 
 /* Keyboard options popover */
 .menu { position: relative; }
@@ -255,6 +263,8 @@ body.controlling:not(.keys-captured) .frame { border-style: dashed; }
 .status-title { flex: 0 2 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; padding-left: 12px; border-left: 1px solid var(--border); }
 .hint { flex: none; color: var(--primary); font-weight: 600; }
 .hint.muted { color: var(--text-muted); font-weight: 500; }
+.clip-status { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; padding-left: 12px; border-left: 1px solid var(--border); color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.clip-status.success { color: var(--success-fg); }
 .stat { flex: none; padding-left: 12px; border-left: 1px solid var(--border); font-variant-numeric: tabular-nums; }
 
 @media (max-width: 1320px) { .lbl.opt { display: none; } }
