@@ -29,9 +29,10 @@ const (
 )
 
 // recAudioTagged carries one tagged audio record:
-// tag (1) | stream (2, big-endian) | position (8, big-endian) | data.
-// Position counts 48 kHz sample frames of the Work PC's sound since the
-// session's audio started, at the start of the PCM that produced the data.
+// tag (1) | stream (2, big-endian) | stamp (8, big-endian) | data.
+// The stamp is the moment of the Work PC's sound, in 48 kHz frames since the
+// session's audio started, of the first sample the data decodes to (see
+// live_audio_stamp.go); records of every stream share this clock.
 const recAudioTagged byte = 0x17
 
 // AudioRecordHeader is the size of a tagged audio record's header.
@@ -97,7 +98,7 @@ func (s *liveServer) pinnedAudioTier() string {
 
 // AudioTierEncoder encodes the Work PC's 48 kHz stereo PCM for one tier.
 // Records it returns hold a tag byte and data; the session adds the stream
-// and position.
+// and stamp. An encoder whose output is delayed implements AudioDelayer.
 type AudioTierEncoder interface {
 	// Start returns records a client needs before any others (a FLAC
 	// config), or nil.
@@ -196,15 +197,16 @@ type audioStream struct {
 	id      uint16
 	tier    AudioTier
 	encoder AudioTierEncoder
+	stamper *audioStamper
 	// until is when an old stream stops, once a newer one took over.
 	until time.Time
 }
 
-func taggedRecord(stream uint16, position int64, record []byte) []byte {
+func taggedRecord(stream uint16, stamp int64, record []byte) []byte {
 	out := make([]byte, 0, AudioRecordHeader-1+len(record))
 	out = append(out, record[0])
 	out = binary.BigEndian.AppendUint16(out, stream)
-	out = binary.BigEndian.AppendUint64(out, uint64(position))
+	out = binary.BigEndian.AppendUint64(out, uint64(stamp))
 	return append(out, record[1:]...)
 }
 
@@ -218,20 +220,23 @@ func (s *liveServer) runAdaptiveAudio(ctx context.Context, source PCMAudioSource
 	var streams []*audioStream
 	var nextID uint16
 	var dropped atomic.Bool
-	send := func(stream *audioStream, position int64, records [][]byte) int {
+	send := func(stream *audioStream, records [][]byte) int {
 		bytes := 0
 		for _, record := range records {
 			if len(record) < 2 {
 				continue
 			}
 			bytes += len(record)
-			if !s.outbox.sendUrgent(recAudioTagged, taggedRecord(stream.id, position, record)) {
+			if !s.outbox.sendUrgent(recAudioTagged, taggedRecord(stream.id, stream.stamper.stamp(record), record)) {
 				dropped.Store(true)
 			}
 		}
 		return bytes
 	}
 	var position int64
+	// history is the last audioPreRoll frames of sound, given to a new
+	// stream first so its codec has warmed up by the switch point.
+	var history []byte
 	// open starts a stream for tier index; the current one, if any, keeps
 	// going for audioOverlap so the client can crossfade.
 	open := func(index int) bool {
@@ -242,14 +247,22 @@ func (s *liveServer) runAdaptiveAudio(ctx context.Context, source PCMAudioSource
 			return false
 		}
 		nextID++
-		stream := &audioStream{id: nextID, tier: tier, encoder: encoder}
+		first := position - int64(len(history)/4)
+		stream := &audioStream{id: nextID, tier: tier, encoder: encoder, stamper: newAudioStamper(tier, encoder, first)}
 		for _, old := range streams {
 			if old.until.IsZero() {
 				old.until = time.Now().Add(audioOverlap)
 			}
 		}
 		streams = append(streams, stream)
-		send(stream, position, encoder.Start())
+		send(stream, encoder.Start())
+		if len(history) > 0 {
+			records, err := encoder.Encode(history)
+			if err != nil {
+				s.logf("screen audio: encode %s: %v", tier.Name, err)
+			}
+			send(stream, records)
+		}
 		s.audioTier.Store(tier.Name)
 		s.pushStatusSoon()
 		s.logf("screen audio: %s", tier.Name)
@@ -311,13 +324,17 @@ func (s *liveServer) runAdaptiveAudio(ctx context.Context, source PCMAudioSource
 					s.logf("screen audio: encode %s: %v", stream.tier.Name, err)
 					continue
 				}
-				bytes := send(stream, position, records)
+				bytes := send(stream, records)
 				if stream.until.IsZero() {
 					sentBytes += int64(bytes)
 				}
 			}
 			streams = live
 			position += int64(len(pcm) / 4)
+			history = append(history, pcm...)
+			if extra := len(history) - audioPreRoll*4; extra > 0 {
+				history = append(history[:0], history[extra:]...)
+			}
 		case now := <-decideTicker.C:
 			if elapsed := now.Sub(windowStart).Seconds(); elapsed > 0 && sentBytes > 0 {
 				ladder.measured = float64(sentBytes) * 8 / elapsed
@@ -419,64 +436,59 @@ type AudioStreamDecoder interface {
 // AudioDecoderFactory opens a decoder for a stream from its first record.
 type AudioDecoderFactory func(tag byte, data []byte) (AudioStreamDecoder, error)
 
-// Tiers reach the viewer with different delays: their codecs' own (lossless
-// and Windows' AAC none, DeskFerry's AAC 1024 frames at 48 kHz, 1536 at
-// 32 kHz and 2048 at 24 kHz mono) plus the frames encoders and decoders wait
-// for, so a new stream can run up to about 80 ms ahead of or behind the old
-// one. The receiver keeps enough back to crossfade into a stream that is
-// behind, matches a stretch both streams have already decoded, and lets the
-// new stream's first moments (its codec warming up) pass first.
+// Streams reach the viewer with different delays (a codec's own plus the
+// frames encoders and decoders wait for), up to about 80 ms apart. Every
+// record's stamp says which moment of the Work PC's sound it decodes to, so
+// the receiver switches at an exact moment: it keeps enough decoded sound
+// back to crossfade even into a stream that is behind, and crossfades at the
+// stamp of the first sound it held back once the new stream has decoded it.
 const (
 	// receiverHold is how much decoded audio the receiver keeps back, so a
 	// crossfade has the old stream's next samples even when the new stream
-	// is behind by the most a switch was measured to need (lossless after
-	// AAC 32k mono, about 60 ms) plus the crossfade.
+	// is behind by the most measured (lossless after AAC 32k mono, about
+	// 60 ms) plus the crossfade.
 	receiverHold = 4320 // 90 ms
-	// receiverMatch is how much of the old stream is matched against the
-	// new one to line them up.
-	receiverMatch = 4800 // 100 ms
-	// receiverSlack is how far before the old stream's newest audio the
-	// matched stretch ends, so a new stream that is behind has it too.
-	receiverSlack = 4800 // 100 ms
-	// receiverNeed is how much of the new stream must be decoded to switch.
-	receiverNeed = 13440 // 280 ms
-	// receiverRetry is how much more of the new stream to wait for when the
-	// streams did not match yet, and receiverGiveUp when to stop waiting:
-	// the Work PC sends the old stream for audioOverlap (400 ms before
-	// 0.18.3), and the receiver also stops waiting once it stops coming.
-	receiverRetry  = 960
-	receiverGiveUp = 24000 // 500 ms
-	// receiverMatchScore is the normalised correlation a match needs.
-	receiverMatchScore = 0.8
 	// receiverFade is the crossfade length.
 	receiverFade = 960 // 20 ms
+	// receiverWarmup is how far into a new stream its codec may still be
+	// warming up (its priming frame at the lowest rate); the Work PC starts
+	// new streams 100 ms early, so this passes before the switch point.
+	receiverWarmup = 2048
+	// receiverResync: a stamp this far past where a stream's decoded sound
+	// ends means records were lost; the receiver fills the gap with silence
+	// so the stream's sound stays at its stamps. Smaller differences are
+	// decoders that output a frame late, and are ignored.
+	receiverResync = 4096
+	// receiverStalled is how much of the new stream may arrive after the old
+	// one stopped before the receiver switches without waiting for the
+	// exact moment.
+	receiverStalled = 9600 // 200 ms
 )
 
 type receivedStream struct {
 	id      uint16
 	decoder AudioStreamDecoder
 	pcm     []int16 // 48 kHz stereo, not yet played
-	// received counts the frames decoded so far.
-	received int
+	// start is the stamp of pcm's first frame and first the stamp of the
+	// stream's first record; started is false until the first record.
+	start, first int64
+	started      bool
 }
 
+func (s *receivedStream) end() int64 { return s.start + int64(len(s.pcm)/2) }
+
 // AudioReceiver turns tagged audio records into a continuous 48 kHz stereo
-// stream: it decodes each stream and, when the Work PC switches tiers, lines
-// the new stream up with the old one by their sound and crossfades, so the
-// switch cannot be heard.
+// stream: it decodes each stream and, when the Work PC switches tiers,
+// crossfades from the old stream into the new one at the same moment of the
+// Work PC's sound, by the records' stamps, so the switch cannot be heard.
 type AudioReceiver struct {
 	newDecoder AudioDecoderFactory
 	output     func(pcm []byte)
 	current    *receivedStream
 	next       *receivedStream
-	// nextTry is how many frames of the new stream the next attempt to
-	// switch waits for, and oldReceived how many frames the old stream had
-	// decoded at the last attempt.
-	nextTry     int
-	oldReceived int
-	// played keeps the last receiverMatch+receiverSlack frames given to
-	// output.
-	played []int16
+	// freshWhenOldGrew is how much of the new stream had arrived when the
+	// old one last delivered sound.
+	freshWhenOldGrew int
 }
 
 // NewAudioReceiver returns a receiver that plays through output.
@@ -496,7 +508,7 @@ func (r *AudioReceiver) Close() {
 
 // Add takes one tagged audio record.
 func (r *AudioReceiver) Add(record []byte) error {
-	tag, id, _, data, err := ParseAudioRecord(record)
+	tag, id, stamp, data, err := ParseAudioRecord(record)
 	if err != nil {
 		return err
 	}
@@ -521,8 +533,11 @@ func (r *AudioReceiver) Add(record []byte) error {
 				r.next.decoder.Close()
 			}
 			r.next = stream
-			r.nextTry = receiverNeed
+			r.freshWhenOldGrew = 0
 		}
+	}
+	if !stream.started {
+		stream.started, stream.start, stream.first = true, stamp, stamp
 	}
 	pcm, rate, channels, err := stream.decoder.Decode(tag, data)
 	if err != nil {
@@ -530,12 +545,20 @@ func (r *AudioReceiver) Add(record []byte) error {
 	}
 	if len(pcm) > 0 {
 		pcm = ResamplePCM(pcm, rate, channels, AudioOutputRate, AudioOutputChannels)
-		samples := bytesToSamples(pcm)
-		stream.pcm = append(stream.pcm, samples...)
-		stream.received += len(samples) / 2
+		if gap := stamp - stream.end(); gap > receiverResync {
+			stream.pcm = append(stream.pcm, make([]int16, 2*min(gap, AudioOutputRate))...)
+			if gap > AudioOutputRate {
+				// Far ahead: start over at the stamp.
+				stream.pcm, stream.start = stream.pcm[:0], stamp
+			}
+		}
+		stream.pcm = append(stream.pcm, bytesToSamples(pcm)...)
+		if stream == r.current && r.next != nil {
+			r.freshWhenOldGrew = len(r.next.pcm) / 2
+		}
 	}
-	if r.next != nil && len(r.next.pcm)/2 >= r.nextTry {
-		r.switchStreams()
+	if r.next != nil {
+		r.trySwitch()
 	}
 	r.flush()
 	return nil
@@ -544,8 +567,8 @@ func (r *AudioReceiver) Add(record []byte) error {
 // streamBefore reports whether stream a precedes b (ids wrap around).
 func streamBefore(a, b uint16) bool { return int16(a-b) < 0 }
 
-// flush plays the current stream, always keeping receiverHold frames back
-// (about 40 ms), so a switch to a newer stream can crossfade from them.
+// flush plays the current stream, always keeping receiverHold frames back,
+// so a switch to a newer stream can crossfade from them.
 func (r *AudioReceiver) flush() {
 	if r.current == nil {
 		return
@@ -555,119 +578,57 @@ func (r *AudioReceiver) flush() {
 		return
 	}
 	out := r.current.pcm[:len(r.current.pcm)-hold]
-	r.play(out)
+	r.output(samplesToBytes(out))
+	r.current.start += int64(len(out) / 2)
 	r.current.pcm = append(r.current.pcm[:0], r.current.pcm[len(r.current.pcm)-hold:]...)
 }
 
-func (r *AudioReceiver) play(samples []int16) {
-	if len(samples) == 0 {
-		return
-	}
-	r.played = append(r.played, samples...)
-	if keep := (receiverMatch + receiverSlack) * 2; len(r.played) > keep {
-		r.played = append(r.played[:0], r.played[len(r.played)-keep:]...)
-	}
-	r.output(samplesToBytes(samples))
-}
-
-// switchStreams finds where the new stream continues what was played, and
-// crossfades from the old stream's held-back audio into it.
-func (r *AudioReceiver) switchStreams() {
+// trySwitch crossfades into the new stream at the stamp of the first sound
+// held back, once the new stream has decoded that moment (past its codec's
+// warm-up) and the crossfade after it.
+func (r *AudioReceiver) trySwitch() {
 	old, fresh := r.current, r.next
-	// The reference is what was played followed by the old stream's held
-	// samples; the new stream should contain the same sound.
-	reference := append(append([]int16(nil), r.played...), old.pcm...)
-	start := alignStreams(reference, fresh.pcm)
-	// start is the frame in fresh matching reference's first frame; the
-	// held samples begin len(r.played)/2 frames later.
-	continueAt := start + len(r.played)/2
-	fade := min(receiverFade, len(old.pcm)/2)
-	matched := start != alignNoMatch && continueAt >= 0 && continueAt+fade <= len(fresh.pcm)/2
-	oldFlowing := r.nextTry == receiverNeed || old.received > r.oldReceived
-	if !matched && start != alignSilent && len(fresh.pcm)/2 < receiverGiveUp && oldFlowing {
-		// Not lined up yet (the new stream may still be warming up, or be
-		// behind): keep playing the old stream and try again with more of
-		// the new one.
-		r.nextTry = len(fresh.pcm)/2 + receiverRetry
-		r.oldReceived = old.received
-		if audioSwitchDebug != nil {
-			audioSwitchDebug(fmt.Sprintf("switch: waiting; fresh=%d start=%d", len(fresh.pcm)/2, start))
+	at := old.start
+	fade := int64(min(receiverFade, len(old.pcm)/2))
+	ready := max(fresh.first+receiverWarmup, fresh.start)
+	stalled := len(fresh.pcm)/2-r.freshWhenOldGrew >= receiverStalled
+	switch {
+	case at >= ready && at+fade <= fresh.end():
+	case stalled && ready+fade <= fresh.end():
+		// The old stream stopped before the new one reached the moment:
+		// continue the new one from where it is ready.
+		at = max(at, ready)
+		if at+fade > fresh.end() {
+			at = fresh.end() - fade
 		}
+	default:
 		return
-	}
-	if !matched {
-		// No usable match (for example silence): cut at the end of the held
-		// audio, which is inaudible in silence.
-		continueAt = max(0, min(len(fresh.pcm)/2-fade, len(r.played)/2))
 	}
 	if audioSwitchDebug != nil {
-		audioSwitchDebug(fmt.Sprintf("switch: played=%d held=%d fresh=%d start=%d continueAt=%d fade=%d", len(r.played)/2, len(old.pcm)/2, len(fresh.pcm)/2, start, continueAt, fade))
+		audioSwitchDebug(fmt.Sprintf("switch: at %d; old held %d..%d; fresh %d..%d (first %d); stalled %t", at, old.start, old.end(), fresh.start, fresh.end(), fresh.first, stalled))
 	}
-	mixed := make([]int16, 0, len(old.pcm))
-	for i := range fade {
+	offset := int(at - fresh.start)
+	mixed := make([]int16, 0, 2*fade)
+	for i := range int(fade) {
 		weight := 0.5 - 0.5*math.Cos(math.Pi*float64(i)/float64(fade))
 		for c := range 2 {
-			a := float64(old.pcm[2*i+c])
-			b := float64(fresh.pcm[2*(continueAt+i)+c])
+			a := 0.0
+			if 2*i+c < len(old.pcm) {
+				a = float64(old.pcm[2*i+c])
+			}
+			b := float64(fresh.pcm[2*(offset+i)+c])
 			mixed = append(mixed, int16(max(-32768, min(32767, a*(1-weight)+b*weight))))
 		}
 	}
-	r.play(mixed)
-	fresh.pcm = append([]int16(nil), fresh.pcm[2*(continueAt+fade):]...)
+	r.output(samplesToBytes(mixed))
+	fresh.pcm = append([]int16(nil), fresh.pcm[2*(offset+int(fade)):]...)
+	fresh.start = at + fade
 	old.decoder.Close()
 	r.current, r.next = fresh, nil
 }
 
 // audioSwitchDebug, when set by a test, hears how each switch lined up.
 var audioSwitchDebug func(string)
-
-// alignStreams results that are not a frame.
-const (
-	alignNoMatch = math.MinInt32     // the sound did not match
-	alignSilent  = math.MinInt32 + 1 // too quiet to line up by sound
-)
-
-// alignStreams returns the frame of candidate where reference starts, by
-// normalised cross-correlation of their mono mixes. Both end at about the
-// same moment of the Work PC's sound, give or take receiverSlack, so it
-// matches the stretch of reference ending receiverSlack before its end, and
-// searches only within receiverSlack of where equal delays would put it.
-func alignStreams(reference, candidate []int16) int {
-	ref := monoMix(reference)
-	cand := monoMix(candidate)
-	end := len(ref) - receiverSlack
-	if end <= 0 || len(cand) < receiverMatch {
-		return alignNoMatch
-	}
-	window := ref[max(0, end-receiverMatch):end]
-	offset := end - len(window)
-	var windowEnergy float64
-	for _, v := range window {
-		windowEnergy += v * v
-	}
-	if windowEnergy < float64(len(window))*100 {
-		return alignSilent
-	}
-	best, bestScore := alignNoMatch, receiverMatchScore
-	for lag := 0; lag+len(window) <= len(cand); lag++ {
-		var dot, energy float64
-		for i, v := range window {
-			c := cand[lag+i]
-			dot += v * c
-			energy += c * c
-		}
-		if energy == 0 {
-			continue
-		}
-		if score := dot / math.Sqrt(windowEnergy*energy); score > bestScore {
-			best, bestScore = lag, score
-		}
-	}
-	if best == alignNoMatch {
-		return alignNoMatch
-	}
-	return best - offset
-}
 
 func monoMix(samples []int16) []float64 {
 	out := make([]float64, len(samples)/2)

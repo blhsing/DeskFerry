@@ -113,7 +113,13 @@ type aacTierEncoder struct {
 	tier   AudioTier
 	encode func(pcm []byte) ([]byte, error)
 	close  func()
+	// delay48 is how many 48 kHz frames a decoder outputs before the first
+	// input frame: DeskFerry's encoder's priming frame; Media Foundation's
+	// encoder leaves none (TestTierStampsMatchTheSound checks both).
+	delay48 int
 }
+
+func (e *aacTierEncoder) Delay48() int { return e.delay48 }
 
 func (e *aacTierEncoder) Start() [][]byte { return nil }
 
@@ -135,7 +141,7 @@ func newOwnAACTierEncoder(tier AudioTier) (AudioTierEncoder, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", tier.Name, err)
 	}
-	return &aacTierEncoder{tier: tier, close: func() {}, encode: func(pcm []byte) ([]byte, error) {
+	return &aacTierEncoder{tier: tier, close: func() {}, delay48: encoder.Delay() * AudioOutputRate / tier.Rate, encode: func(pcm []byte) ([]byte, error) {
 		frames, err := encoder.Encode(bytesToSamples(pcm))
 		var out []byte
 		for _, frame := range frames {
