@@ -137,6 +137,9 @@ func captureDesktopGDI() (*image.RGBA, error) {
 	return captureAreaGDI(image.Rect(0, 0, int(win.GetSystemMetrics(win.SM_CXSCREEN)), int(win.GetSystemMetrics(win.SM_CYSCREEN))))
 }
 
+// CaptureArea captures area of the virtual screen (any monitor) through GDI.
+func CaptureArea(area image.Rectangle) (*image.RGBA, error) { return captureAreaGDI(area) }
+
 // captureAreaGDI captures area (virtual-screen pixels) through GDI.
 func captureAreaGDI(area image.Rectangle) (*image.RGBA, error) {
 	x := int32(area.Min.X)

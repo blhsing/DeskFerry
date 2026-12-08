@@ -372,6 +372,7 @@ func (v *screenViewer) createWindow(title string) error {
 				AssignTo:      &v.viewport,
 				StretchFactor: 1,
 				Background:    SolidColorBrush{Color: walk.RGB(0, 0, 0)},
+				// layoutScreen sets the margins that centre a smaller picture.
 				Layout:        Grid{MarginsZero: true},
 				OnSizeChanged: v.layoutScreen,
 				Children: []Widget{
@@ -1475,6 +1476,36 @@ func (v *screenViewer) effectiveZoom() float64 {
 	return math.Min(float64(bounds.Width)/float64(width), float64(bounds.Height)/float64(height))
 }
 
+// centrePicture puts a picture smaller than the area in its middle: the
+// area's grid places its one cell at the top left, so the spare room goes
+// into the grid's margins (in 1/96 inch), half on each side.
+func (v *screenViewer) centrePicture(width, height int) {
+	layout := v.viewport.Layout()
+	if layout == nil {
+		return
+	}
+	area := v.viewport.ClientBoundsPixels()
+	dpi := max(96, v.viewport.DPI())
+	left, top := pictureMargins(area.Width, area.Height, width, height, dpi)
+	margins := walk.Margins{HNear: left, VNear: top}
+	if layout.Margins() != margins {
+		_ = layout.SetMargins(margins)
+	}
+}
+
+// pictureMargins returns the left and top margins, in 1/96 inch, that centre
+// a picture of the given pixel size in an area; rounded down, so the picture
+// never needs scroll bars it would not need without them.
+func pictureMargins(areaWidth, areaHeight, width, height, dpi int) (int, int) {
+	margin := func(area, size int) int {
+		if area <= size {
+			return 0
+		}
+		return (area - size) / 2 * 96 / dpi
+	}
+	return margin(areaWidth, width), margin(areaHeight, height)
+}
+
 func (v *screenViewer) layoutScreen() {
 	if v.viewport == nil || v.canvas == nil {
 		return
@@ -1497,6 +1528,7 @@ func (v *screenViewer) layoutScreen() {
 	}
 	width := max(1, int(math.Round(float64(sourceWidth)*zoom)))
 	height := max(1, int(math.Round(float64(sourceHeight)*zoom)))
+	v.centrePicture(width, height)
 	if width == v.renderWidth && height == v.renderHeight && source == v.renderSource {
 		if autoFit {
 			v.setScreenPan(0, 0)

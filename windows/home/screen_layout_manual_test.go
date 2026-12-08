@@ -3,10 +3,13 @@
 package homewindows
 
 import (
+	"fmt"
+	"image"
 	"image/png"
 	"os"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -29,6 +32,8 @@ func TestManualViewerLayout(t *testing.T) {
 		t.Skip("set DESKFERRY_MANUAL_LAYOUT_DESTINATION")
 	}
 	runtime.LockOSThread()
+	// Per-monitor DPI aware, as DeskFerry.exe is through its manifest.
+	windows.NewLazySystemDLL("user32.dll").NewProc("SetProcessDpiAwarenessContext").Call(^uintptr(3))
 	activateAppManifest(t)
 	cfg, err := loadConfig("", "", "")
 	if err != nil {
@@ -95,6 +100,71 @@ func TestManualViewerLayout(t *testing.T) {
 				r := rect(item.hwnd)
 				t.Logf("%-12s top %d bottom %d centre %.1f", item.name, r.Top, r.Bottom, float64(r.Top+r.Bottom)/2)
 			}
+			if container := viewer.zoomBox.Parent(); container != nil {
+				for i := 0; i < container.Children().Len(); i++ {
+					if label, ok := container.Children().At(i).(*walk.Label); ok {
+						r := rect(label.Handle())
+						t.Logf("label %-8q width %d (DPI %d)", label.Text(), r.Right-r.Left, label.DPI())
+					}
+				}
+			}
+			// Move the window to another monitor, as a person dragging it
+			// there would: its DPI may change.
+			if place := os.Getenv("DESKFERRY_MANUAL_LAYOUT_PLACE"); place != "" {
+				var x, y, w, h int32
+				fmt.Sscanf(place, "%d,%d,%d,%d", &x, &y, &w, &h)
+				win.SetWindowPos(viewer.mw.Handle(), 0, x, y, w, h, win.SWP_NOZORDER)
+				t.Logf("placed the window at %s (DPI %d)", place, viewer.mw.DPI())
+			} else if os.Getenv("DESKFERRY_MANUAL_LAYOUT_MOVE") != "" {
+				if locals := screenview.LocalDisplays(); len(locals) > 1 {
+					other := locals[1]
+					win.SetWindowPos(viewer.mw.Handle(), 0, int32(other.X+100), int32(other.Y+100), 0, 0, win.SWP_NOSIZE|win.SWP_NOZORDER)
+					t.Logf("moved the window to %s", other.Name)
+				}
+			}
+			if os.Getenv("DESKFERRY_MANUAL_LAYOUT_PLACE") == "" {
+				win.ShowWindow(viewer.mw.Handle(), win.SW_MAXIMIZE)
+				t.Log("maximized the window")
+			}
+			go func() {
+				// Full screen and back: labels clipped after leaving it.
+				time.Sleep(1500 * time.Millisecond)
+				viewer.mw.Synchronize(viewer.enterFullscreen)
+				time.Sleep(3 * time.Second)
+				viewer.mw.Synchronize(viewer.exitFullscreen)
+				time.Sleep(1500 * time.Millisecond)
+				viewer.mw.Synchronize(func() {
+					if container := viewer.zoomBox.Parent(); container != nil {
+						for i := 0; i < container.Children().Len(); i++ {
+							if label, ok := container.Children().At(i).(*walk.Label); ok {
+								r := rect(label.Handle())
+								t.Logf("after full screen: label %-8q width %d (DPI %d)", label.Text(), r.Right-r.Left, label.DPI())
+							}
+						}
+					}
+					viewer.mw.RequestLayout()
+				})
+				time.Sleep(700 * time.Millisecond)
+				viewer.mw.Synchronize(func() {
+					if container := viewer.zoomBox.Parent(); container != nil {
+						for i := 0; i < container.Children().Len(); i++ {
+							if label, ok := container.Children().At(i).(*walk.Label); ok {
+								r := rect(label.Handle())
+								t.Logf("after a relayout: label %-8q width %d", label.Text(), r.Right-r.Left)
+							}
+						}
+					}
+					if path := os.Getenv("DESKFERRY_MANUAL_LAYOUT_SHOT"); path != "" {
+						r := rect(win.GetParent(viewer.zoomBox.Handle()))
+						if shot, err := screenview.CaptureArea(image.Rect(int(r.Left), int(r.Top), int(r.Right), int(r.Bottom))); err == nil {
+							if file, err := os.Create(strings.TrimSuffix(path, ".png") + "-moved-toolbar.png"); err == nil {
+								_ = png.Encode(file, shot)
+								_ = file.Close()
+							}
+						}
+					}
+				})
+			}()
 			var info struct {
 				Size                          uint32
 				Item, Button                  win.RECT
@@ -133,6 +203,7 @@ func TestManualViewerLayout(t *testing.T) {
 			<-done
 		}
 	}()
+	time.AfterFunc(20*time.Second, func() { viewer.mw.Synchronize(viewer.activateWindow) })
 	time.AfterFunc(21*time.Second, func() {
 		close(stop)
 		viewer.mw.Synchronize(func() {
@@ -167,6 +238,14 @@ func TestManualViewerLayout(t *testing.T) {
 				t.Logf("moved  %-28s %#x %d times", name(hwnd), hwnd, count)
 			}
 			t.Logf("picture area changed %d times in 15 s", len(changes))
+			picture, area := viewer.canvas.BoundsPixels(), viewer.viewport.ClientBoundsPixels()
+			t.Logf("picture %s in area %s", rectString(picture), rectString(area))
+			if left, right := picture.X, area.Width-picture.X-picture.Width; picture.Width < area.Width && (left-right > 4 || right-left > 4) {
+				t.Errorf("the picture is not centred: %d px left, %d px right", left, right)
+			}
+			if top, bottom := picture.Y, area.Height-picture.Y-picture.Height; picture.Height < area.Height && (top-bottom > 4 || bottom-top > 4) {
+				t.Errorf("the picture is not centred: %d px above, %d px below", top, bottom)
+			}
 			for _, change := range changes {
 				t.Log("  " + change)
 			}
@@ -186,4 +265,21 @@ func TestManualViewerLayout(t *testing.T) {
 
 func rectString(r walk.Rectangle) string {
 	return "(" + strconv.Itoa(r.X) + "," + strconv.Itoa(r.Y) + " " + strconv.Itoa(r.Width) + "x" + strconv.Itoa(r.Height) + ")"
+}
+
+// textWidth measures a label's text with the font its window really uses.
+func textWidth(label *walk.Label) int {
+	static := win.GetWindow(label.Handle(), win.GW_CHILD)
+	if static == 0 {
+		static = label.Handle()
+	}
+	hdc := win.GetDC(static)
+	defer win.ReleaseDC(static, hdc)
+	font := win.HGDIOBJ(win.SendMessage(static, win.WM_GETFONT, 0, 0))
+	previous := win.SelectObject(hdc, font)
+	defer win.SelectObject(hdc, previous)
+	text, _ := syscall.UTF16FromString(label.Text())
+	var size win.SIZE
+	win.GetTextExtentPoint32(hdc, &text[0], int32(len(text)-1), &size)
+	return int(size.CX)
 }

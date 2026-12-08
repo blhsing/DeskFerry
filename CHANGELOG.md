@@ -1,5 +1,12 @@
 # Release Notes
 
+## 0.21.4 - 2026-12-09
+
+- Keep the toolbar's labels whole after full screen. A Screen Viewer window whose normal position straddles two monitors with different scaling briefly took the other monitor's scaling when it came back from full screen, and its labels kept that monitor's larger font in boxes sized for this one ("Displa", "Min", "Soun"). The viewer now applies its own scaling again once it is back.
+- Centre the picture in Auto Fit: a picture narrower or shorter than the viewer sat at its left or top edge.
+- Draw the full-screen bar's grip as two columns of five dots on the buttons' centre line; the "⋮⋮" characters sat a little low.
+- Show monitors as "Display 1", "Display 2" and so on, without their resolution, in the Display lists of the Windows, macOS and Android viewers, to save room. The Monitors dialog still shows this PC's monitors with their size.
+
 ## 0.21.3 - 2026-12-08
 
 - Centre the full-screen bar's grip dots. They were drawn in a box measured in 1/96 inch, so on high-DPI screens they sat in the grip's top-left part.

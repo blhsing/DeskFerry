@@ -19,6 +19,6 @@ public class CaretPanTest {
 
     @Test
     public void labelsDisplays() {
-        assertEquals("Display 2 2560×1440", ScreenViewerActivity.displayLabel("Display 2", 2560, 1440));
+        assertEquals("Display 2", ScreenViewerActivity.displayLabel("Display 2"));
     }
 }

@@ -498,6 +498,21 @@ func (v *screenViewer) enterFullscreen() {
 	v.updateControlButtons()
 }
 
+// reapplyDPI gives every control the fonts and sizes of the window's DPI
+// now. A window shown again after full screen can pass through another
+// monitor's DPI on the way back, and walk then left the toolbar's labels
+// in that monitor's larger font inside boxes sized for this one.
+func (v *screenViewer) reapplyDPI() {
+	dpi := v.mw.DPI()
+	children := v.mw.Children()
+	for i := 0; i < children.Len(); i++ {
+		if applier, ok := children.At(i).(walk.ApplyDPIer); ok {
+			applier.ApplyDPI(dpi)
+		}
+	}
+	v.mw.RequestLayout()
+}
+
 // singleDisplayChoice returns the Work PC monitor chosen in Display when it
 // is one monitor that still exists, or "" for All monitors.
 func singleDisplayChoice(remotes []screenview.Display, chosen string) string {
@@ -543,6 +558,7 @@ func (v *screenViewer) exitFullscreen() {
 	v.closeBar()
 	v.closeViews()
 	win.ShowWindow(v.mw.Handle(), win.SW_SHOW)
+	v.reapplyDPI()
 	v.activateWindow()
 	v.restoreShareAfterViews()
 	v.afterViewsChanged()
@@ -574,7 +590,7 @@ func (v *screenViewer) showMonitorDialog() {
 			}
 		}
 		rows = append(rows,
-			Label{Text: "This PC's " + screenview.DisplayLabel(local)},
+			Label{Text: "This PC's " + screenview.DisplayLabelWithSize(local)},
 			ComboBox{AssignTo: &boxes[index], Model: labels, CurrentIndex: current},
 		)
 	}
@@ -682,14 +698,20 @@ func (v *screenViewer) openBar(owner *monitorView) {
 					if err := canvas.FillRectanglePixels(brush, grip.ClientBoundsPixels()); err != nil {
 						return err
 					}
-					font, err := walk.NewFont("Segoe UI", 12, walk.FontBold)
+					// Ten dots drawn on the grip's centre line, which is the
+					// buttons' centre line; a "⋮⋮" glyph sits where its font
+					// puts it, a little low.
+					dots, err := walk.NewSolidColorBrush(uikit.ColorDarkTextSecondary)
 					if err != nil {
 						return err
 					}
-					defer font.Dispose()
-					// bounds is in 1/96 inch; draw in the grip's own pixels so the
-					// dots are centred at every DPI.
-					return canvas.DrawTextPixels("⋮⋮", font, uikit.ColorDarkTextSecondary, grip.ClientBoundsPixels(), walk.TextCenter|walk.TextVCenter|walk.TextSingleLine)
+					defer dots.Dispose()
+					for _, dot := range gripDots(grip.ClientBoundsPixels(), grip.DPI()) {
+						if err := canvas.FillRectanglePixels(dots, dot); err != nil {
+							return err
+						}
+					}
+					return nil
 				},
 				// Dragging moves the bar with the pointer: Windows' own
 				// title-bar drag does not start on a window without one.
@@ -771,6 +793,24 @@ func (v *screenViewer) openBar(owner *monitorView) {
 	}
 	bar.mw.Show()
 	v.updateControlButtons()
+}
+
+// gripDots returns two columns of five square dots centred in bounds, 2
+// by 2 at 96 DPI with 2 between them, scaled to dpi.
+func gripDots(bounds walk.Rectangle, dpi int) []walk.Rectangle {
+	size := max(2, (2*dpi+48)/96)
+	step := size * 2
+	const rows = 5
+	width, height := size+step, size+(rows-1)*step
+	left := bounds.X + (bounds.Width-width)/2
+	top := bounds.Y + (bounds.Height-height)/2
+	var dots []walk.Rectangle
+	for column := 0; column < 2; column++ {
+		for row := 0; row < rows; row++ {
+			dots = append(dots, walk.Rectangle{X: left + column*step, Y: top + row*step, Width: size, Height: size})
+		}
+	}
+	return dots
 }
 
 // barPosition places a bar width wide at the top centre of monitor, top

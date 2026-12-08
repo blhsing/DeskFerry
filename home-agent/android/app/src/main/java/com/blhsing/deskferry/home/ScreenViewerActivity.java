@@ -2086,13 +2086,13 @@ public class ScreenViewerActivity extends Activity {
         return "All monitors";
     }
 
-    /** A monitor's label, such as "Display 2 2560×1440". */
+    /** A monitor's label, such as "Display 2"; no resolution, to keep the list narrow. */
     static String displayLabel(JSONObject display) {
-        return displayLabel(display.optString("name", "Display"), display.optInt("width"), display.optInt("height"));
+        return displayLabel(display.optString("name", "Display"));
     }
 
-    static String displayLabel(String name, int width, int height) {
-        return name + " " + width + "×" + height;
+    static String displayLabel(String name) {
+        return name;
     }
 
     /** Main thread: lets the user pick every monitor or one. */

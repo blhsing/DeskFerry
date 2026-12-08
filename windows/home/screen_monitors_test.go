@@ -124,3 +124,31 @@ func TestLocalMonitorFor(t *testing.T) {
 		}
 	}
 }
+
+func TestGripDotsAreCentred(t *testing.T) {
+	for _, dpi := range []int{96, 144, 192} {
+		bounds := walk.Rectangle{Width: 20 * dpi / 96, Height: 32 * dpi / 96}
+		dots := gripDots(bounds, dpi)
+		if len(dots) != 10 {
+			t.Fatalf("%d dots", len(dots))
+		}
+		first, last := dots[0], dots[len(dots)-1]
+		top, bottom := first.Y, bounds.Height-(last.Y+last.Height)
+		left, right := first.X, bounds.Width-(last.X+last.Width)
+		if top-bottom > 1 || bottom-top > 1 || left-right > 1 || right-left > 1 {
+			t.Errorf("at %d DPI the dots are off centre: %d above, %d below, %d left, %d right", dpi, top, bottom, left, right)
+		}
+	}
+}
+
+func TestPictureMargins(t *testing.T) {
+	if left, top := pictureMargins(1284, 685, 665, 685, 96); left != 309 || top != 0 {
+		t.Fatalf("margins = %d, %d", left, top)
+	}
+	if left, top := pictureMargins(2568, 1370, 1330, 1370, 192); left != 309 || top != 0 {
+		t.Fatalf("margins at 192 DPI = %d, %d", left, top)
+	}
+	if left, top := pictureMargins(800, 600, 1600, 900, 96); left != 0 || top != 0 {
+		t.Fatalf("a picture larger than the area got margins %d, %d", left, top)
+	}
+}
