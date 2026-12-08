@@ -249,7 +249,7 @@ static string ReadService(HttpRequest request)
 // The relay only pairs a TCP forward; the Work agent owns its target.
 static bool IsKnownService(string service)
 {
-    if (service is "rdp" or "winrm" or "smb" or "screen")
+    if (service is "rdp" or "winrm" or "smb" or "screen" or "clipboard")
     {
         return true;
     }

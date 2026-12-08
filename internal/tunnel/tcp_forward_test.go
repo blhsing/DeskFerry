@@ -37,7 +37,7 @@ func TestTCPForwardServiceNames(t *testing.T) {
 			t.Fatalf("ParseTCPForwardService(%q) accepted", service)
 		}
 	}
-	if !IsKnownService("tcp-22") || !IsKnownService(ServiceSMB) || IsKnownService("ftp") {
+	if !IsKnownService("tcp-22") || !IsKnownService(ServiceSMB) || !IsKnownService(ServiceClipboard) || IsKnownService("ftp") {
 		t.Fatal("IsKnownService classification is wrong")
 	}
 }

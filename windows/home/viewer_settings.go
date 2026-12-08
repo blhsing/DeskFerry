@@ -15,6 +15,9 @@ import (
 // viewerSettings are Screen Viewer choices remembered per destination.
 type viewerSettings struct {
 	MinFPS map[string]int `json:"min_fps,omitempty"`
+	// AutoCopyOff stops copies on the Work PC from landing on this PC's
+	// clipboard while in control; auto-copy is on by default.
+	AutoCopyOff bool `json:"auto_copy_off,omitempty"`
 }
 
 func viewerSettingsPath() (string, error) {
@@ -59,6 +62,21 @@ func saveViewerMinFPS(destination string, value int) error {
 		settings.MinFPS = map[string]int{}
 	}
 	settings.MinFPS[strings.ToLower(destination)] = value
+	return writeViewerSettings(path, settings)
+}
+
+// saveViewerAutoCopy remembers whether auto-copy is on, for every destination.
+func saveViewerAutoCopy(on bool) error {
+	path, err := viewerSettingsPath()
+	if err != nil {
+		return err
+	}
+	settings := loadViewerSettings()
+	settings.AutoCopyOff = !on
+	return writeViewerSettings(path, settings)
+}
+
+func writeViewerSettings(path string, settings viewerSettings) error {
 	data, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
 		return err

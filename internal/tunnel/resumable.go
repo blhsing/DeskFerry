@@ -423,9 +423,10 @@ func (c *resumableWebSocketConn) connectionLoop(initial MessageConn) {
 const ScreenResumeWindow = 30 * time.Second
 
 // SessionResumeWindow returns the resume window for a service:
-// ScreenResumeWindow for the live screen, otherwise the default.
+// ScreenResumeWindow for the live screen and its clipboard channel, otherwise
+// the default.
 func SessionResumeWindow(service string) time.Duration {
-	if service == ServiceScreen {
+	if service == ServiceScreen || service == ServiceClipboard {
 		return ScreenResumeWindow
 	}
 	return 0

@@ -34,7 +34,10 @@ the Windows, macOS and Android viewers then open a new session, waiting 2, 4,
    `client` is `viewer` or `agent`. `name` is shown on the Work PC's sharing
    banner. An optional `features` array lists extra rect encodings the client
    draws; `"scaled-jpeg"` allows encoding `3` and `"h264"` allows encoding `4`;
-   `"audio"` says the client plays audio records (see Audio). An optional `min_fps` (0 to
+   `"audio"` says the client plays audio records (see Audio); `"clipboard_sync"`
+   says it can open the clipboard channel (see Clipboard sync). An optional
+   `user` is the viewing person's name as their OS registers it, shown on the
+   banner instead of "A person". An optional `min_fps` (0 to
    120, default 30) sets the frame rate compression aims for; `0` asks for
    lossless rects only.
 
@@ -163,8 +166,8 @@ gets exactly one `reply` message.
 | `refresh` | `keyframe` (bool) | sends lossless refinement now, or a full keyframe |
 | `settle` | `quiet_ms` (default 400), `timeout_ms` (default 5000) | `{"seq":n,"settled":bool,"changed":[[x,y,w,h],...]}` — replied after the frame `seq` that contains every change so far |
 | `status` | | status object (below) |
-| `clipboard_get` | | `{"text":"..."}` |
-| `clipboard_set` | `text` | `{}` |
+| `clipboard_get` | | `{"text":"..."}`; needs control (`control_not_enabled` otherwise) |
+| `clipboard_set` | `text` | `{}`; needs control |
 | `ui_tree` | `depth` (default 6), `max_nodes` (default 400), `scope` (`foreground`/`focused`/`desktop`) | `{"nodes":[...]}` |
 | `ui_find` | `text`, `max` (default 20) | `{"nodes":[...]}` |
 | `sas` | | sends Ctrl+Alt+Del (secure attention sequence) |
@@ -224,6 +227,100 @@ and the sharing banner says the microphone comes from the viewer. Viewers
 keep a jitter buffer of about 60 ms and drop audio rather than let latency
 grow past about 250 ms.
 
+## Clipboard sync
+
+Clipboard sync runs on a **channel of its own** beside the live screen
+session — a second relay connection for the `clipboard` service — so a large
+copy never holds up the screen. While the viewer is in control and sync is on,
+each copy made on either PC goes to the other: text, HTML, RTF, images,
+Windows app formats (such as Excel cells) and files, with no size limit.
+Everything is copied, passwords included; the markers password managers set
+(`ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory`)
+travel with the copy as ordinary formats, so the other PC keeps it out of its
+clipboard history too.
+
+### Opening the channel
+
+1. The client lists `"clipboard_sync"` in the screen request's `features`. A
+   Work PC that can sync (with remote control allowed) answers with the
+   capability `clipboard_sync` and a `clipboard_token` (32 hex digits) in its
+   hello.
+2. The client opens a relay connection for the service `clipboard` exactly as
+   for `screen` (same room proof; Home clients must require the relay to echo
+   `clipboard`, so an older relay cannot map it to RDP). A relay without the
+   service fails it; the viewer then says clipboard sync needs a newer relay
+   and the screen session is unaffected.
+3. On that connection the client sends one line:
+   `{"protocol":"deskferry-clipboard/1","token":"<clipboard_token>","client_hello":"<base64url>"}`.
+   The Work agent reads the token and connects the channel to that screen
+   session's capture helper (on Windows through two local one-way pipes only
+   LocalSystem and the helper's account can open); an unknown token closes
+   the connection.
+4. The helper answers one line, `{"server_hello":"<base64url>"}` or
+   `{"error":"<code>: <message>"}`, using the same key exchange as the screen
+   session (keys from the room password, a fresh ephemeral key pair). The
+   client's first secure record is `finish`, as on the screen channel.
+5. Both directions then carry secure records: `0x20` JSON messages, `0x16`
+   clipboard data, and `0x7E`/`0x7F` ping/pong. When the channel drops, the
+   client opens a new one (2 s, doubling to 30 s) while the screen session
+   lasts; a new channel for the session replaces the old one.
+
+### Messages and data
+
+- `{"type":"sync","enable":bool}` (client to Work): turns sync on or off for
+  the session, both ways; it starts on. The client sends it again on each new
+  channel when sync is off.
+- `{"type":"clipboard","clipboard":{"id":7,"items":[...],"files":[...],"omitted":[...]}}`
+  (either direction) announces a copy:
+
+  ```json
+  {"type":"clipboard","clipboard":{"id":7,
+   "items":[{"format":"text/plain","size":12},{"format":"text/html","size":980},
+            {"format":"image/png","size":5120},{"format":"windows:Biff12","size":20480}],
+   "files":[{"path":"Reports","dir":true,"size":0},{"path":"Reports/q1.xlsx","size":8800}],
+   "omitted":["attachments copied from a program such as Outlook (save them as files first)"]}}
+  ```
+
+  The data of each item, then of each file that is not a folder, follows in
+  that order, concatenated and split across `0x16` records (256 KiB each at
+  most) whose first four bytes are the copy's `id` (big-endian). Sizes are
+  64-bit; a part may be empty.
+- Item formats: `text/plain` (UTF-8), `text/html` (UTF-8, a whole HTML
+  document; on Windows the document inside the `HTML Format` clipboard
+  format), `text/rtf`, `image/png`, and `windows:<name>` for any other Windows
+  clipboard format by name (for example `windows:Biff12`,
+  `windows:XML Spreadsheet`, `windows:Csv` from Excel, or
+  `windows:CF_ENHMETAFILE`) with its raw bytes. Formats Windows rebuilds from
+  others, OLE embedding formats and drag-and-drop helpers are not sent.
+- File paths are relative, use `/`, and never contain `..`, `\`, a drive or a
+  leading `/`, nor characters or trailing dots and spaces Windows forbids;
+  receivers reject others. A folder is listed before what it contains.
+- Files stream from disk on the sending side and are written to disk as their
+  bytes arrive, into a new folder per copy; items are kept in memory. A
+  receiver refuses a copy whose files do not fit on its disk (keeping 64 MiB
+  free) with a `failed` message.
+- A newer copy replaces an older one still in flight: the sender stops
+  sending the older one, and the receiver drops its partial data and folder
+  and ignores its remaining records.
+- `{"type":"applied","id":7,"summary":"formatted text and 2 files"}` and
+  `{"type":"failed","id":7,"error":"<code>: <message>"}` (Work to client)
+  report on a copy the client sent. Copies the client receives are not
+  acknowledged.
+- The Work PC sends copies and accepts them only while the viewer is in
+  control with sync on (`failed` with `control_not_enabled` otherwise). Each
+  side skips a copy it just received (the clipboard change it caused itself)
+  and a copy identical to the last one sent, so a viewer on the same PC does
+  not loop.
+- Receivers put on their clipboard what their platform supports and ignore the
+  rest: the Windows viewer restores every format, including `windows:` ones,
+  and files as a file copy; other viewers use the portable formats and files.
+- Progress: a transfer that runs longer than one second shows its progress on
+  the sending or receiving viewer (for example "Copying 2 files from the Work
+  PC: 340 MB of 1.2 GB (28%)") and on the Work PC's sharing banner.
+
+The screen channel keeps `clipboard_get` and `clipboard_set` (text only, for
+AI agents and manual use); both need control.
+
 ## Flow control and quality
 
 The Work side keeps capturing the latest screen and merges changes while it
@@ -263,13 +360,22 @@ Agent to page:
   `legacy`, `error`, `stopped`), `control_allowed`, `control_active`,
   `width`, `height`, `desktop`, `locked`, `foreground_title`, `stats`
   (`fps`, `kbps`, `quality` as numbers), `audio` and `mic` (the Work PC's
-  capabilities), `sound` (the page's sound setting) and `mic_active`.
+  capabilities), `sound` (the page's sound setting), `mic_active`,
+  `clipboard_sync` (the Work PC pushes its copies) and `auto_copy` (the
+  page's auto-copy setting).
 - Text JSON `{"type":"cursor","x","y","visible","hot_x","hot_y","shape_id",
   "shape"}`; `shape` is a `data:image/png;base64,...` URL sent only the first
   time a `shape_id` appears.
 - Text JSON `{"type":"clipboard","text"}` answering `clipboard_get`, and
-  `{"type":"error","error"}` for a failed page command; a failed `sound` or
-  `mic` command adds `"for":"sound"` or `"for":"mic"`.
+  `{"type":"error","error"}` for a failed page command; a failed `sound`,
+  `mic` or `clipboard_sync` command adds `"for":"sound"`, `"for":"mic"` or
+  `"for":"clipboard_sync"`, and a copy that could not be put on the Mac's
+  pasteboard is reported with `"for":"clipboard"`.
+- Text JSON `{"type":"clipboard_copied","summary":"formatted text and 2 files","omitted":[...]}`
+  after a copy pushed by the Work PC was put on the Mac's pasteboard. The
+  agent writes the pasteboard itself (with `osascript` and AppKit), so this
+  works without the page having focus; files are kept under
+  `~/Library/Caches/DeskFerry/clipboard/` until the next copy.
 - Binary frame messages, big-endian:
   - `0x01` frame start: `seq(4) width(4) height(4) keyframe(1)`; on a
     keyframe or size change the page resets its canvas to that size.
@@ -289,7 +395,9 @@ Page to agent (text JSON): `{"type":"start"}`, `{"type":"stop"}`,
 `{"type":"input","events":[...]}` (events as in *Input events*),
 `{"type":"sas"}`, `{"type":"refresh"}`, `{"type":"clipboard_get"}`,
 `{"type":"clipboard_set","text"}`, `{"type":"sound","enable":bool}`,
-`{"type":"mic","enable":bool}`; and binary `0x05` followed by microphone PCM
+`{"type":"mic","enable":bool}`, `{"type":"clipboard_sync","enable":bool}`
+(sent on every socket open and when the toggle changes; the agent applies it to
+each session); and binary `0x05` followed by microphone PCM
 (16-bit little-endian mono, 16000 Hz), forwarded only while the Work PC has
 accepted the microphone.
 

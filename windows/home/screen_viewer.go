@@ -4,7 +4,6 @@ package homewindows
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -24,7 +23,6 @@ import (
 	"github.com/lxn/win"
 	"golang.org/x/sys/windows"
 
-	"deskferry/internal/buildinfo"
 	"deskferry/internal/osuser"
 	"deskferry/internal/screenview"
 	"deskferry/internal/tunnel"
@@ -42,14 +40,15 @@ type screenViewer struct {
 	canvas      *walk.CustomWidget
 	status      *walk.Label
 	stats       *walk.Label
-	liveButton  *walk.PushButton
-	control     *walk.PushButton
-	cadButton   *walk.PushButton
-	clipSend    *walk.PushButton
-	soundButton *walk.PushButton
-	micButton   *walk.PushButton
+	liveButton  *uikit.IconButton
+	control     *uikit.IconButton
+	cadButton   *uikit.IconButton
+	clipSync    *uikit.IconButton
+	soundButton *uikit.IconButton
+	micButton   *uikit.IconButton
+	fullButton  *uikit.IconButton
 	audio       viewerAudio
-	clipGet     *walk.PushButton
+	clip        viewerClipboard
 	zoomBox     *walk.ComboBox
 	minFPSBox   *walk.ComboBox
 	minFPS      int
@@ -225,7 +224,7 @@ func (a *clientApp) openScreenViewer() {
 		return
 	}
 	viewer := &screenViewer{owner: a, cfg: cfg, inputs: make(chan screenview.InputEvent, 2048)}
-	title := "DeskFerry " + buildinfo.Version + " Screen Viewer - " + cfg.SelectedDestination
+	title := "DeskFerry Screen Viewer - " + cfg.SelectedDestination
 	if err := viewer.createWindow(title); err != nil {
 		a.showError(err)
 		return
@@ -251,13 +250,15 @@ func (a *clientApp) openScreenViewer() {
 // DeskFerry hid it and brought it back un-maximized.
 func (v *screenViewer) createWindow(title string) error {
 	toolbarLabel := func(text string) Widget {
-		return Label{Text: text, TextColor: uikit.ColorDarkTextSecondary, Alignment: AlignHNearVCenter}
+		return Label{Text: text, Font: uikit.CaptionFont(), TextColor: uikit.ColorDarkTextSecondary, Alignment: AlignHNearVCenter}
 	}
-	toolButton := func(assign **walk.PushButton, text, tooltip string, onClicked walk.EventHandler) Widget {
-		return PushButton{AssignTo: assign, Text: text, ToolTipText: tooltip, OnClicked: onClicked, MinSize: Size{Width: 84, Height: uikit.ButtonHeight}, MaxSize: Size{Height: uikit.ButtonHeight}}
+	// A tool is an icon button. updateControlButtons gives the ones that
+	// change with the session their icon, name and tooltip.
+	tool := func(assign **uikit.IconButton, icon uikit.Icon, name, tooltip string, onClicked walk.EventHandler) Widget {
+		return uikit.ToolbarButton{AssignTo: assign, Icon: icon, Name: name, ToolTipText: tooltip, OnClicked: onClicked}
 	}
-	spacer := func() Widget {
-		return HSpacer{Size: uikit.Space8, MinSize: Size{Width: uikit.Space8}, MaxSize: Size{Width: uikit.Space8}}
+	gap := func() Widget {
+		return HSpacer{Size: uikit.Space4, MinSize: Size{Width: uikit.Space4}, MaxSize: Size{Width: uikit.Space4}}
 	}
 	window := MainWindow{
 		AssignTo:   &v.mw,
@@ -271,47 +272,49 @@ func (v *screenViewer) createWindow(title string) error {
 		Children: []Widget{
 			Composite{
 				Background: SolidColorBrush{Color: uikit.ColorDarkSurface},
-				Layout:     HBox{Margins: Margins{Left: uikit.Space12, Top: uikit.Space8, Right: uikit.Space12, Bottom: uikit.Space8}, Spacing: uikit.Space8},
+				Layout:     HBox{Margins: Margins{Left: uikit.Space12, Top: uikit.Space4, Right: uikit.Space12, Bottom: uikit.Space4}, Spacing: uikit.Space4},
 				Children: []Widget{
 					uikit.AppMark{Size: 20},
-					Label{Text: "Screen viewer", Font: uikit.TitleFont(), TextColor: uikit.ColorDarkText, Alignment: AlignHNearVCenter},
-					spacer(),
-					toolButton(&v.liveButton, "Stop", "Start or stop the live screen", v.toggleLive),
-					toolButton(&v.control, "Take control", "Use this PC's mouse and keyboard on the Work PC (Ctrl+Alt+Shift+C)", v.toggleControl),
-					toolButton(&v.cadButton, "Ctrl+Alt+Del", "Send Ctrl+Alt+Del to the Work PC", v.sendSAS),
-					toolButton(&v.clipSend, "Send clipboard", "Copy this PC's clipboard text to the Work PC", v.sendClipboard),
-					toolButton(&v.clipGet, "Get clipboard", "Copy the Work PC's clipboard text to this PC", v.getClipboard),
-					toolButton(&v.soundButton, "Sound: on", "Play the Work PC's sound on this PC", v.toggleSound),
-					toolButton(&v.micButton, "Mic: off", "While you have control, send this PC's microphone as the Work PC's microphone (needs VB-CABLE on the Work PC)", v.toggleMic),
-					spacer(),
+					// Session.
+					uikit.ToolbarDivider{},
+					tool(&v.liveButton, uikit.IconStop, "Stop", "", v.toggleLive),
+					// Control and input.
+					uikit.ToolbarDivider{},
+					tool(&v.control, uikit.IconPointer, "Take control", "", v.toggleControl),
+					tool(&v.cadButton, uikit.IconKeyboard, "Send Ctrl+Alt+Del", "", v.sendSAS),
+					tool(&v.clipSync, uikit.IconClipboardSync, "Sync clipboard", "", v.toggleClipboardSync),
+					// Media.
+					uikit.ToolbarDivider{},
+					tool(&v.soundButton, uikit.IconSpeaker, "Sound", "", v.toggleSound),
+					tool(&v.micButton, uikit.IconMicrophoneOff, "Microphone", "", v.toggleMic),
+					// View.
+					uikit.ToolbarDivider{},
 					toolbarLabel("Zoom"),
 					ComboBox{
 						AssignTo:              &v.zoomBox,
 						Editable:              true,
-						Model:                 []string{"Auto Fit", "25%", "50%", "75%", "100%", "125%", "150%", "200%", "300%", "400%"},
+						Model:                 zoomChoices,
 						CurrentIndex:          0,
-						MinSize:               Size{Width: 110},
-						MaxSize:               Size{Width: 130},
 						Alignment:             AlignHNearVCenter,
+						ToolTipText:           "Zoom: Auto Fit, or 10% to 1600%. The mouse wheel also zooms while you are not in control.",
 						OnCurrentIndexChanged: v.applyZoomSelection,
 						OnEditingFinished:     v.applyZoomSelection,
 					},
-					spacer(),
+					gap(),
 					toolbarLabel("Min fps"),
 					ComboBox{
 						AssignTo:              &v.minFPSBox,
 						Editable:              true,
 						Model:                 minFPSChoices,
-						MinSize:               Size{Width: 110},
-						MaxSize:               Size{Width: 130},
 						Alignment:             AlignHNearVCenter,
 						ToolTipText:           "Lowest frame rate before the Work PC compresses changing areas; 0 sends everything losslessly",
 						OnCurrentIndexChanged: v.applyMinFPSSelection,
 						OnEditingFinished:     v.applyMinFPSSelection,
 					},
+					gap(),
+					tool(&v.fullButton, uikit.IconFullScreen, "Full screen", "", v.toggleFullscreen),
+					tool(nil, uikit.IconCamera, "Save PNG", toolbarTip("Save PNG", "Save the current screen as a PNG image.", ""), v.savePNG),
 					HSpacer{},
-					toolButton(nil, "Full screen", "Toggle full screen", v.toggleFullscreen),
-					toolButton(nil, "Save PNG", "Save the current screen as a PNG image", v.savePNG),
 				},
 			},
 			ScrollView{
@@ -347,6 +350,10 @@ func (v *screenViewer) createWindow(title string) error {
 		return err
 	}
 	uikit.ResizeWindow(v.mw, 1100, 760)
+	// The drop-downs are exactly as wide as their widest value; the extra
+	// texts are the widest ones the viewer itself writes into them.
+	uikit.FitComboBox(v.zoomBox, widestZoomText)
+	uikit.FitComboBox(v.minFPSBox, strconv.Itoa(screenview.MaxMinFPS))
 	canvas := &screenCanvasWidget{CustomWidget: v.canvas, viewer: v}
 	if err := walk.InitWrapperWindow(canvas); err != nil {
 		v.mw.Dispose()
@@ -419,7 +426,7 @@ func (v *screenViewer) start() {
 	v.cancel = cancel
 	v.mu.Unlock()
 	v.setStatus("Connecting to the Work screen service...")
-	v.onUI(func() { _ = v.liveButton.SetText("Stop") })
+	v.onUI(v.updateControlButtons)
 	go v.run(ctx)
 }
 
@@ -446,7 +453,7 @@ func (v *screenViewer) run(ctx context.Context) {
 			}
 			v.owner.appendLog("Screen session ended: %s.", reason)
 			v.setStatus(screenEndedStatus(reason))
-			v.onUI(func() { _ = v.liveButton.SetText("Start") })
+			v.onUI(v.updateControlButtons)
 			return
 		}
 		if !established && !reconnecting {
@@ -460,7 +467,7 @@ func (v *screenViewer) run(ctx context.Context) {
 			if cancel != nil {
 				cancel()
 			}
-			v.onUI(func() { _ = v.liveButton.SetText("Start") })
+			v.onUI(v.updateControlButtons)
 			return
 		}
 		if established && time.Since(started) > time.Minute {
@@ -520,6 +527,11 @@ func (v *screenViewer) runSession(ctx context.Context, reconnecting bool) (bool,
 		OnStatus:     v.onStatus,
 		OnCursor:     v.onCursor,
 		OnAudio:      v.onAudio,
+		OnClipboard:  v.onClipboard,
+		// Clipboard sync runs on its own relay connection.
+		DialClipboard:     v.dialClipboard,
+		ClipboardFilesDir: newClipboardFilesDir,
+		OnClipboardEvent:  v.onClipboardEvent,
 	})
 	if err != nil {
 		_ = conn.Close()
@@ -555,6 +567,11 @@ func (v *screenViewer) runSession(ctx context.Context, reconnecting bool) (bool,
 	}
 	v.onUI(v.updateControlButtons)
 	go v.applySoundSetting(client)
+	go v.applyAutoCopySetting(client)
+	// sessionCtx ends with this session, whichever side ends it.
+	sessionCtx, sessionCancel := context.WithCancel(ctx)
+	defer sessionCancel()
+	go v.watchLocalClipboard(sessionCtx, client)
 	// The sound output and microphone belong to this session.
 	defer v.closeAudioOutput()
 	defer v.stopMic(false)
@@ -763,49 +780,9 @@ func (v *screenViewer) stop() {
 	if client != nil {
 		_ = client.Close()
 	}
-	_ = v.liveButton.SetText("Start")
 	_ = v.stats.SetText("")
 	v.updateControlButtons()
 	v.setStatus("Screen stopped. Select Start to view the Work PC again.")
-}
-
-func (v *screenViewer) updateControlButtons() {
-	client := v.liveClient()
-	live := client != nil && !client.Legacy()
-	allowed := live && v.controlAllowed.Load()
-	controlling := v.controlling.Load()
-	if v.control != nil {
-		v.control.SetEnabled(allowed)
-		text := "Take control"
-		if controlling {
-			text = "Release control"
-		}
-		_ = v.control.SetText(text)
-	}
-	for _, button := range []*walk.PushButton{v.cadButton, v.clipSend} {
-		if button != nil {
-			button.SetEnabled(allowed && controlling)
-		}
-	}
-	if v.clipGet != nil {
-		v.clipGet.SetEnabled(live)
-	}
-	if v.soundButton != nil {
-		v.soundButton.SetEnabled(live && client.HasCapability(screenview.CapabilityAudio))
-		text := "Sound: off"
-		if v.soundOn() {
-			text = "Sound: on"
-		}
-		_ = v.soundButton.SetText(text)
-	}
-	if v.micButton != nil {
-		v.micButton.SetEnabled(allowed && controlling && client.HasCapability(screenview.CapabilityMic))
-		text := "Mic: off"
-		if v.micOn() {
-			text = "Mic: on"
-		}
-		_ = v.micButton.SetText(text)
-	}
 }
 
 func (v *screenViewer) toggleControl() {
@@ -902,54 +879,6 @@ func (v *screenViewer) sendSAS() {
 		if _, err := client.Call(ctx, screenview.Command{Cmd: "sas"}); err != nil {
 			v.setStatus("Ctrl+Alt+Del failed: " + err.Error())
 		}
-	}()
-}
-
-func (v *screenViewer) sendClipboard() {
-	client := v.liveClient()
-	if client == nil {
-		return
-	}
-	text, err := walk.Clipboard().Text()
-	if err != nil {
-		v.setStatus("Could not read this PC's clipboard: " + err.Error())
-		return
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if _, err := client.Call(ctx, screenview.Command{Cmd: "clipboard_set", Text: text}); err != nil {
-			v.setStatus("Could not set the Work PC's clipboard: " + err.Error())
-			return
-		}
-		v.setStatus(fmt.Sprintf("Sent %d characters to the Work PC's clipboard.", len([]rune(text))))
-	}()
-}
-
-func (v *screenViewer) getClipboard() {
-	client := v.liveClient()
-	if client == nil {
-		return
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		raw, err := client.Call(ctx, screenview.Command{Cmd: "clipboard_get"})
-		if err != nil {
-			v.setStatus("Could not read the Work PC's clipboard: " + err.Error())
-			return
-		}
-		var result struct {
-			Text string `json:"text"`
-		}
-		_ = json.Unmarshal(raw, &result)
-		v.onUI(func() {
-			if err := walk.Clipboard().SetText(result.Text); err != nil {
-				v.setStatus("Could not set this PC's clipboard: " + err.Error())
-				return
-			}
-			v.setStatus(fmt.Sprintf("Copied %d characters from the Work PC's clipboard.", len([]rune(result.Text))))
-		})
 	}()
 }
 
@@ -1115,7 +1044,8 @@ func screenKeyboardHook(code int, wParam, lParam uintptr) uintptr {
 		result, _, _ := callNextHookScreen.Call(0, uintptr(code), wParam, lParam)
 		return result
 	}
-	info := (*kbdLLHookStruct)(unsafe.Pointer(lParam))
+	// lParam carries a pointer to the hook's event; read it as one.
+	info := (*kbdLLHookStruct)(*(*unsafe.Pointer)(unsafe.Pointer(&lParam)))
 	up := info.Flags&llkhfUp != 0
 	switch info.VKCode {
 	case 0x11, 0xA2, 0xA3:
@@ -1258,6 +1188,11 @@ func (v *screenViewer) handleZoomMessage(msg uint32, wParam, lParam uintptr) boo
 }
 
 var minFPSChoices = []string{"0 (lossless)", "15", "24", "30", "45", "60"}
+
+var zoomChoices = []string{"Auto Fit", "25%", "50%", "75%", "100%", "125%", "150%", "200%", "300%", "400%"}
+
+// widestZoomText is the widest text setZoom writes into the Zoom box.
+const widestZoomText = "1599.9%"
 
 // parseMinFPS accepts "0 (lossless)", "30", "30 fps" and similar.
 func parseMinFPS(text string) (int, bool) {
@@ -1691,6 +1626,7 @@ func screenViewerStartupBounds(frameWidth, frameHeight int, window, viewport, wo
 func (v *screenViewer) toggleFullscreen() {
 	_ = v.mw.SetFullscreen(!v.mw.Fullscreen())
 	v.relayoutAtWindowSize()
+	v.updateControlButtons()
 }
 
 // relayoutAtWindowSize makes walk lay the window out at its actual size.

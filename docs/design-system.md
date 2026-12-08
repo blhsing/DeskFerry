@@ -96,6 +96,7 @@ In dark mode, status chips use the dot colour for text on a 14 % alpha tint of t
   - **Secondary**: `surface` with a `border`, text in `text`.
   - **Quiet**: text-only, in `primary`.
   - **Danger**: `danger` text, for confirmation steps only.
+- **Icon buttons (toolbars)**: 32 px square buttons with a 20 px vector icon and no caption, used where a row of actions must stay compact (the Windows Screen Viewer's toolbar). Icons share one 20-unit grid, a 1.5-unit stroke with round caps and joins, and 2-unit corner radii, and are rasterised for the exact pixel size so they stay sharp at every DPI. Every icon button has a tooltip that names it, says what it does and, when it is unavailable, says why; the name is also its accessible name. States: resting (icon in `text-secondary`, no background), hover and pressed (a lighter rounded plate), on (a `primary`-tinted plate with a `primary` outline and icon; a toggle that is off shows its icon struck through), disabled (dimmed icon, and a faint outline if it is on). Groups of related buttons are separated by a short vertical divider.
 - **Relay list**: rows with a drag handle, a "Primary" or "Fallback" badge, and the URL. Edit, up/down, and remove actions sit at the right.
 - **Log / diagnostics**: `surface-subtle` background, monospace text, timestamps in `text-muted`.
 - **Empty states**: one muted sentence explaining what will appear and how to make it appear.

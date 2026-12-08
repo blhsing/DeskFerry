@@ -89,7 +89,7 @@ func (s *liveServer) setAudio(ctx context.Context, enable bool) error {
 	go func() {
 		err := source.Run(audioCtx, func(adts []byte) {
 			if len(adts) > 0 {
-				s.outbox.send(recAudio, adts)
+				s.outbox.sendUrgent(recAudio, adts)
 			}
 		})
 		if err != nil && audioCtx.Err() == nil {

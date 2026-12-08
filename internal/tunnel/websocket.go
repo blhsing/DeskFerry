@@ -126,6 +126,9 @@ const (
 	ServiceWinRM  = "winrm"
 	ServiceSMB    = "smb"
 	ServiceScreen = "screen"
+	// ServiceClipboard carries clipboard sync for a live screen session on a
+	// connection of its own, so large copies never hold up the screen.
+	ServiceClipboard = "clipboard"
 
 	// Resumable data messages contain a 64 KiB payload plus framing. Keep a
 	// bounded amount of headroom above that protocol maximum.

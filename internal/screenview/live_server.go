@@ -55,6 +55,9 @@ type SessionState struct {
 	ControlActive bool
 	// MicActive says the remote side is supplying this PC's microphone.
 	MicActive bool
+	// Clipboard describes a clipboard transfer that has run for a second or
+	// more, such as "Receiving 2 files from them: 40%"; empty otherwise.
+	Clipboard string
 	Live      bool
 	Ended     bool
 }
@@ -78,8 +81,15 @@ type LiveServerOptions struct {
 	// Audio opens the Work PC's sound; nil disables audio.
 	Audio AudioSourceFactory
 	// Mic opens the virtual microphone; nil means the Work PC has none.
-	Mic  MicSinkFactory
-	Logf func(format string, args ...any)
+	Mic MicSinkFactory
+	// Clipboard is this PC's clipboard for clipboard sync; with
+	// ClipboardListen it is offered to viewers that ask for it.
+	Clipboard ClipboardSource
+	// ClipboardListen makes the session's clipboard channel reachable under
+	// token (on Windows, local pipes the Work agent connects relay
+	// "clipboard" sessions to) and calls serve for each connection.
+	ClipboardListen func(token string, serve func(io.ReadWriteCloser)) (stop func(), err error)
+	Logf            func(format string, args ...any)
 }
 
 const (
@@ -130,10 +140,12 @@ type liveServer struct {
 	// frames carries encoded frames, and replies that must follow them, to
 	// the sender goroutine, so capturing and encoding the next frame overlap
 	// with sending this one.
-	frames chan frameJob
-	audio  audioState
-	perf   framePerf
-	video  *videoStream
+	frames   chan frameJob
+	audio    audioState
+	clipHub  *clipboardHub
+	clipText atomic.Value // string: a clipboard transfer shown on the banner
+	perf     framePerf
+	video    *videoStream
 	// videoFailures counts encoder failures in this session.
 	videoFailures int
 	// ackedBytes counts acknowledged frame bytes; throughput is the
@@ -181,13 +193,48 @@ func ServeLive(ctx context.Context, rw io.ReadWriter, request Request, opts Live
 		return writeHelloError(err)
 	}
 	bounds := frame.Bounds()
+	// Clipboard sync gets a channel of its own, found by this token.
+	var serverRef atomic.Pointer[liveServer]
+	var clipHub *clipboardHub
+	clipboardToken := ""
+	if opts.Clipboard != nil && opts.ClipboardListen != nil && opts.ControlAllowed && hasFeature(request.Features, FeatureClipboardSync) {
+		token := newClipboardToken()
+		hubCtx, hubCancel := context.WithCancel(ctx)
+		defer hubCancel()
+		clipHub = newClipboardHub(ClipboardChannelOptions{
+			ScreenKey: opts.ScreenKey, Token: token, Source: opts.Clipboard, Logf: logf,
+			Control: func() bool {
+				server := serverRef.Load()
+				return server != nil && server.controlActive.Load()
+			},
+			Activity: func(text string) {
+				if server := serverRef.Load(); server != nil {
+					server.clipText.Store(text)
+					server.notifyState(false)
+				}
+			},
+		})
+		stop, listenErr := opts.ClipboardListen(token, func(rw io.ReadWriteCloser) {
+			if err := clipHub.serve(hubCtx, rw); err != nil {
+				logf("clipboard channel ended: %v", err)
+			}
+		})
+		if listenErr != nil {
+			logf("clipboard sync unavailable: %v", listenErr)
+			clipHub = nil
+		} else {
+			defer stop()
+			clipboardToken = token
+		}
+	}
 	hello := Hello{
 		ServerHello:    base64.RawURLEncoding.EncodeToString(serverHello),
 		Version:        opts.Version,
 		Width:          bounds.Dx(),
 		Height:         bounds.Dy(),
 		ControlAllowed: opts.ControlAllowed,
-		Capabilities:   liveCapabilities(opts.VideoEncoder != nil, opts.Audio != nil, opts.Mic != nil && opts.ControlAllowed),
+		Capabilities:   liveCapabilities(opts.VideoEncoder != nil, opts.Audio != nil, opts.Mic != nil && opts.ControlAllowed, clipHub != nil),
+		ClipboardToken: clipboardToken,
 	}
 	if err := WriteFrame(rw, Frame{Type: FrameHello, Live: &hello}, nil); err != nil {
 		return err
@@ -204,6 +251,7 @@ func ServeLive(ctx context.Context, rw io.ReadWriter, request Request, opts Live
 		return ErrRoomPasswordMismatch
 	}
 	server := &liveServer{
+		clipHub:  clipHub,
 		opts:     opts,
 		conn:     conn,
 		request:  request,
@@ -221,6 +269,7 @@ func ServeLive(ctx context.Context, rw io.ReadWriter, request Request, opts Live
 	server.frames = make(chan frameJob, 8)
 	defer server.outbox.stop()
 	server.lastReceived.Store(time.Now().UnixNano())
+	serverRef.Store(server)
 	server.notifyState(false)
 	defer server.notifyState(true)
 	ctx, cancel := context.WithCancel(ctx)
@@ -231,6 +280,9 @@ func ServeLive(ctx context.Context, rw io.ReadWriter, request Request, opts Live
 	go server.frameSender(ctx)
 	if server.audioWanted() {
 		_ = server.setAudio(ctx, true)
+	}
+	if clipHub != nil {
+		go clipHub.watch(ctx)
 	}
 	loopErr := make(chan error, 1)
 	go func() { loopErr <- server.frameLoop(ctx, frame) }()
@@ -253,6 +305,14 @@ func ServeLive(ctx context.Context, rw io.ReadWriter, request Request, opts Live
 	return err
 }
 
+func (s *liveServer) clipboardActivity(ended bool) string {
+	if ended {
+		return ""
+	}
+	text, _ := s.clipText.Load().(string)
+	return text
+}
+
 func (s *liveServer) notifyState(ended bool) {
 	if s.opts.OnState == nil {
 		return
@@ -263,6 +323,7 @@ func (s *liveServer) notifyState(ended bool) {
 		ClientKind:    s.request.Client,
 		ControlActive: s.controlActive.Load(),
 		MicActive:     !ended && s.micActive(),
+		Clipboard:     s.clipboardActivity(ended),
 		Live:          true,
 		Ended:         ended,
 	})
@@ -344,6 +405,10 @@ func (s *liveServer) dispatch(ctx context.Context, command Command) {
 		case <-ctx.Done():
 		}
 	case "clipboard_get":
+		if !s.controlActive.Load() {
+			s.reply(command.ID, nil, commandError("control_not_enabled", "take control before reading the clipboard"))
+			return
+		}
 		go func() {
 			text, err := s.opts.Host.ClipboardGet()
 			s.reply(command.ID, map[string]string{"text": text}, err)
@@ -353,7 +418,13 @@ func (s *liveServer) dispatch(ctx context.Context, command Command) {
 			s.reply(command.ID, nil, commandError("control_not_enabled", "enable control before setting the clipboard"))
 			return
 		}
-		go func() { s.reply(command.ID, struct{}{}, s.opts.Host.ClipboardSet(command.Text)) }()
+		go func() {
+			err := s.opts.Host.ClipboardSet(command.Text)
+			if err == nil && s.clipHub != nil {
+				s.clipHub.noteSet()
+			}
+			s.reply(command.ID, struct{}{}, err)
+		}()
 	case "ui_tree", "ui_find":
 		go func() {
 			var nodes []UINode

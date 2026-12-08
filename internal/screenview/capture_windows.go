@@ -361,17 +361,19 @@ func RunCaptureHelper(opts HelperOptions) error {
 			mic = VirtualMicSink
 		}
 		return ServeLive(ctx, stdioConn{Reader: os.Stdin, Writer: os.Stdout}, request, LiveServerOptions{
-			ScreenKey:      preamble.ScreenKey,
-			ControlAllowed: preamble.ControlAllowed,
-			Version:        buildinfo.Version,
-			Source:         source,
-			Host:           host,
-			OnState:        publish,
-			Control:        control,
-			StopSharing:    stopSharing,
-			VideoEncoder:   mediaFoundationEncoder,
-			Audio:          WindowsAudioSource,
-			Mic:            mic,
+			ScreenKey:       preamble.ScreenKey,
+			ControlAllowed:  preamble.ControlAllowed,
+			Version:         buildinfo.Version,
+			Source:          source,
+			Host:            host,
+			OnState:         publish,
+			Control:         control,
+			StopSharing:     stopSharing,
+			VideoEncoder:    mediaFoundationEncoder,
+			Audio:           WindowsAudioSource,
+			Mic:             mic,
+			Clipboard:       NewWindowsClipboard(WorkClipboardRoot()),
+			ClipboardListen: ListenClipboardPipes,
 		})
 	}
 	publish(SessionState{ClientName: request.Name, ClientUser: request.User, ClientKind: request.Client})

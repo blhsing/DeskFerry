@@ -273,8 +273,11 @@ type outgoingRecord struct {
 // block on a write: a peer that is itself blocked writing to us would
 // otherwise deadlock both sides.
 type recordQueue struct {
-	conn     *recordConn
-	records  chan outgoingRecord
+	conn    *recordConn
+	records chan outgoingRecord
+	// urgent records (audio) are written before any waiting in records, so
+	// sound does not wait behind large screen updates.
+	urgent   chan outgoingRecord
 	failed   chan struct{}
 	once     sync.Once
 	err      error
@@ -283,14 +286,19 @@ type recordQueue struct {
 }
 
 func newRecordQueue(conn *recordConn) *recordQueue {
-	queue := &recordQueue{conn: conn, records: make(chan outgoingRecord, 4096), failed: make(chan struct{}), stopped: make(chan struct{})}
+	queue := &recordQueue{conn: conn, records: make(chan outgoingRecord, 4096), urgent: make(chan outgoingRecord, 256), failed: make(chan struct{}), stopped: make(chan struct{})}
 	go func() {
 		for {
 			var record outgoingRecord
 			select {
-			case <-queue.stopped:
-				return
-			case record = <-queue.records:
+			case record = <-queue.urgent:
+			default:
+				select {
+				case <-queue.stopped:
+					return
+				case record = <-queue.urgent:
+				case record = <-queue.records:
+				}
 			}
 			if err := conn.WriteRecord(record.recordType, record.payload); err != nil {
 				queue.once.Do(func() {
@@ -331,6 +339,25 @@ func (q *recordQueue) send(recordType byte, payload []byte) bool {
 		return false
 	}
 }
+
+// sendUrgent queues a record ahead of every ordinary record still waiting.
+// When the urgent lane is full the record is dropped, which suits audio: a
+// late sound is worse than a missing one.
+func (q *recordQueue) sendUrgent(recordType byte, payload []byte) bool {
+	select {
+	case <-q.failed:
+		return false
+	case <-q.stopped:
+		return false
+	case q.urgent <- outgoingRecord{recordType: recordType, payload: payload}:
+		return true
+	default:
+		return false
+	}
+}
+
+// pending is the number of records waiting to be written.
+func (q *recordQueue) pending() int { return len(q.records) }
 
 // sendAndWait queues a record behind those already queued and waits up to
 // timeout for it to be written; it reports whether it was.

@@ -126,7 +126,7 @@ func closeTCPForwards(forwards []openTCPForward, logf func(string, ...any)) {
 // service. Older relays map unknown services to RDP, which must never happen
 // for screen viewing or a TCP forward.
 func requiresServiceEcho(service string) bool {
-	if service == tunnel.ServiceScreen {
+	if service == tunnel.ServiceScreen || service == tunnel.ServiceClipboard {
 		return true
 	}
 	_, forward := tunnel.ParseTCPForwardService(service)

@@ -66,6 +66,9 @@ type Hello struct {
 	Height         int      `json:"height"`
 	ControlAllowed bool     `json:"control_allowed"`
 	Capabilities   []string `json:"capabilities,omitempty"`
+	// ClipboardToken opens this session's clipboard channel (a relay
+	// "clipboard" connection); present with the clipboard_sync capability.
+	ClipboardToken string `json:"clipboard_token,omitempty"`
 }
 
 // EncodedRect is one encoded framebuffer region.

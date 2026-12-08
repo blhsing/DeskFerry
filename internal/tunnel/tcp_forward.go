@@ -60,7 +60,7 @@ func ParseTCPForwardService(service string) (int, bool) {
 // well-formed TCP forward service.
 func IsKnownService(service string) bool {
 	switch service {
-	case ServiceRDP, ServiceWinRM, ServiceSMB, ServiceScreen:
+	case ServiceRDP, ServiceWinRM, ServiceSMB, ServiceScreen, ServiceClipboard:
 		return true
 	}
 	_, ok := ParseTCPForwardService(service)

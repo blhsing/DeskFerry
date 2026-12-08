@@ -17,6 +17,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"deskferry/internal/clipdata"
 )
 
 // FrameUpdate describes one presented frame.
@@ -65,6 +67,20 @@ type LiveClientOptions struct {
 	// client asks for audio. It runs on the session's reader, so it must not
 	// block.
 	OnAudio func(adts []byte)
+	// DialClipboard opens a second relay connection, for the "clipboard"
+	// service, to carry clipboard sync beside this session; with it and
+	// OnClipboard the client asks for clipboard sync.
+	DialClipboard func(ctx context.Context) (io.ReadWriteCloser, error)
+	// ClipboardFilesDir makes a new empty folder for a received copy's files
+	// (default: a folder under the temporary folder).
+	ClipboardFilesDir func() (string, error)
+	// OnClipboardEvent reports progress (after a second), copies the Work PC
+	// applied, failures, and a clipboard channel that cannot be opened.
+	OnClipboardEvent func(ClipboardEvent)
+	// OnClipboard receives each copy made on the Work PC while this client is
+	// in control. Its files are already in data.FilesDir. It runs on its
+	// own goroutine, one copy at a time.
+	OnClipboard func(*clipdata.Data)
 }
 
 // Encoded event kinds.
@@ -101,6 +117,7 @@ func EncodeKeyframe(img *image.RGBA) ([]EncodedRect, error) {
 // LiveClient is a running Home-side screen session.
 type LiveClient struct {
 	opts   LiveClientOptions
+	clip   clipboardClient
 	rw     io.ReadWriteCloser
 	conn   *recordConn
 	legacy bool
@@ -133,6 +150,8 @@ type LiveClient struct {
 // the connection ends.
 func StartLive(ctx context.Context, rw io.ReadWriteCloser, opts LiveClientOptions) (*LiveClient, error) {
 	client := &LiveClient{opts: opts, rw: rw, done: make(chan struct{}), shapes: make(map[uint32]*image.RGBA)}
+	client.clip.queue = make(chan *clipdata.Data, 1)
+	client.clip.syncOn = true
 	stop := context.AfterFunc(ctx, func() { _ = rw.Close() })
 	defer stop()
 	interval := opts.LegacyIntervalMS
@@ -158,6 +177,9 @@ func StartLive(ctx context.Context, rw io.ReadWriteCloser, opts LiveClientOption
 		}
 		if opts.OnAudio != nil {
 			request.Features = append(request.Features, FeatureAudio)
+		}
+		if opts.OnClipboard != nil && opts.DialClipboard != nil {
+			request.Features = append(request.Features, FeatureClipboardSync)
 		}
 		request.MinFPS = opts.MinFPS
 		if request.IntervalMS < MinIntervalMS {
@@ -198,6 +220,10 @@ func StartLive(ctx context.Context, rw io.ReadWriteCloser, opts LiveClientOption
 		client.outbox = newRecordQueue(client.conn)
 		client.status = Status{Width: frame.Live.Width, Height: frame.Live.Height, ControlAllowed: frame.Live.ControlAllowed}
 		go client.liveLoop()
+		if opts.OnClipboard != nil && opts.DialClipboard != nil && frame.Live.ClipboardToken != "" {
+			go client.clipboardDeliveryLoop()
+			go client.runClipboardChannel(frame.Live.ClipboardToken)
+		}
 		go client.pingLoop()
 	case FrameError:
 		return nil, parseReplyError(frame.Error)

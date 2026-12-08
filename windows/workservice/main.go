@@ -828,6 +828,8 @@ func runWebSocketPoolsWithSessions(ctx, sessionCtx context.Context, cfg config, 
 	if cfg.ScreenView {
 		targets = append(targets, serviceTarget{Service: tunnel.ServiceScreen, Address: "interactive desktop", Interactive: true})
 		if cfg.ScreenControl {
+			// Clipboard sync for screen sessions, on a connection of its own.
+			targets = append(targets, serviceTarget{Service: tunnel.ServiceClipboard, Address: "screen session clipboard", Clipboard: true})
 			if changed, err := screenview.EnableSoftwareSAS(); err != nil {
 				log.Printf("screen control: could not allow services to send Ctrl+Alt+Del: %v", err)
 			} else if changed {
@@ -903,7 +905,7 @@ func runLegacyPools(ctx context.Context, cfg config, agentID string, targets []s
 	var wg sync.WaitGroup
 	for _, target := range targets {
 		// Legacy relays predate screen viewing and TCP forwards.
-		if target.Interactive || target.Forward {
+		if target.Interactive || target.Forward || target.Clipboard {
 			continue
 		}
 		for i := 0; i < slots; i++ {
@@ -1036,7 +1038,11 @@ func serveOfferedSession(parent context.Context, cfg config, agentID string, tar
 	started := time.Now()
 	var localConn net.Conn
 	var err error
-	if target.Interactive {
+	if target.Clipboard {
+		// The screen session this channel belongs to is named on its first
+		// line, which arrives only after the relay session is set up.
+		localConn = nil
+	} else if target.Interactive {
 		localConn, err = launchScreenCaptureHelper(screenview.HelperPreamble{
 			DeskFerryHelper: 1,
 			ScreenKey:       screenview.DeriveScreenKeyForRelay(cfg.RelayAddr, cfg.RoomPassword),
@@ -1052,7 +1058,7 @@ func serveOfferedSession(parent context.Context, cfg config, agentID string, tar
 		return
 	}
 	if err := writer.send(parent, tunnel.ControlMessage{Type: tunnel.MessageAccept, SessionID: offer.SessionID, Heartbeat: offer.Heartbeat}); err != nil {
-		_ = localConn.Close()
+		closeLocalConn(localConn)
 		return
 	}
 	headers := http.Header{}
@@ -1074,14 +1080,14 @@ func serveOfferedSession(parent context.Context, cfg config, agentID string, tar
 	}
 	ws, err := tunnel.DialMessageConnWithHeaders(sessionCtx, cfg.RelayAddr, cfg.Proxy, tunnel.RoleAgentSession, "", headers)
 	if err != nil {
-		_ = localConn.Close()
+		closeLocalConn(localConn)
 		abandon()
 		log.Printf("agent session dial failed relay=%s session=%s service=%s duration=%s error=%v", cfg.RelayAddr, offer.SessionID, target.Service, time.Since(started).Round(time.Millisecond), err)
 		return
 	}
 	ready, err := tunnel.AwaitSessionReadyInfoResult(sessionCtx, ws)
 	if err != nil {
-		_ = localConn.Close()
+		closeLocalConn(localConn)
 		tunnel.CloseMessageConn(ws)
 		abandon()
 		log.Printf("agent session rejected relay=%s session=%s service=%s error=%v", cfg.RelayAddr, offer.SessionID, target.Service, err)
@@ -1097,6 +1103,16 @@ func serveOfferedSession(parent context.Context, cfg config, agentID string, tar
 	if target.Interactive {
 		pipeStream = drainScreenResponse(stream)
 	}
+	if target.Clipboard {
+		clipboard, err := connectClipboardChannel(stream)
+		if err != nil {
+			_ = stream.Close()
+			_ = writer.send(parent, tunnel.ControlMessage{Type: tunnel.MessageSessionClosed, SessionID: offer.SessionID, Service: target.Service, Reason: "clipboard-session-unknown"})
+			log.Printf("clipboard channel refused relay=%s session=%s error=%v", cfg.RelayAddr, offer.SessionID, err)
+			return
+		}
+		localConn = clipboard
+	}
 	result := tunnel.PipeWithResult(pipeStream, localConn)
 	_ = writer.send(parent, tunnel.ControlMessage{Type: tunnel.MessageSessionClosed, SessionID: offer.SessionID, Service: target.Service, Reason: result.EndInitiator("relay", "local_"+target.Service)})
 	log.Printf("session closed relay=%s session=%s service=%s duration=%s end_initiator=%s relay_to_local_bytes=%d local_to_relay_bytes=%d", cfg.RelayAddr, offer.SessionID, target.Service, result.Duration.Round(time.Millisecond), result.EndInitiator("relay", "local_"+target.Service), result.AToB.Bytes, result.BToA.Bytes)
@@ -1106,6 +1122,8 @@ type serviceTarget struct {
 	Service     string
 	Address     string
 	Interactive bool
+	// Clipboard marks the clipboard channel of live screen sessions.
+	Clipboard bool
 	// Forward marks a TCP forward target configured with -tcp-forward.
 	Forward bool
 }

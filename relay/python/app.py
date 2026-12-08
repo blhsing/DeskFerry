@@ -529,7 +529,7 @@ def is_known_service(service: str) -> bool:
 
     The relay only pairs a TCP forward; the Work agent owns its target.
     """
-    if service in {"rdp", "winrm", "smb", "screen"}:
+    if service in {"rdp", "winrm", "smb", "screen", "clipboard"}:
         return True
     digits = service[4:] if service.startswith("tcp-") else ""
     if not (1 <= len(digits) <= 5) or digits[0] == "0" or not all("0" <= ch <= "9" for ch in digits):
