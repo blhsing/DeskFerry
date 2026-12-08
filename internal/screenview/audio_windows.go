@@ -4,6 +4,7 @@ package screenview
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -31,21 +32,27 @@ func WindowsAudioSource() (AudioSource, error) {
 	return loopbackAudio{}, nil
 }
 
-func (loopbackAudio) Run(ctx context.Context, deliver func(adts []byte)) error {
-	format := winaudio.Format{Rate: workAudioRate, Channels: 2}
-	encoder, err := mfcodec.NewAACEncoder(format.Rate, format.Channels, workAudioBitrate)
+// Run streams the fixed AAC 128k sound older viewers expect.
+func (source loopbackAudio) Run(ctx context.Context, deliver func(adts []byte)) error {
+	encoder, err := mfcodec.NewAACEncoder(workAudioRate, 2, workAudioBitrate)
 	if err != nil {
 		return err
 	}
 	defer encoder.Close()
-	// Loopback delivers nothing while nothing plays; the encoder then simply
-	// waits, and the viewer's jitter buffer refills when sound resumes.
+	return source.RunPCM(ctx, func(pcm []byte) {
+		if frames, err := encoder.Encode(pcm); err == nil && len(frames) > 0 {
+			deliver(frames)
+		}
+	})
+}
+
+// RunPCM streams the Work PC's sound as 48 kHz stereo PCM. Loopback delivers
+// nothing while nothing plays; viewers' jitter buffers refill when sound
+// resumes.
+func (loopbackAudio) RunPCM(ctx context.Context, deliver func(pcm []byte)) error {
+	format := winaudio.Format{Rate: workAudioRate, Channels: 2}
 	for ctx.Err() == nil {
-		err := winaudio.NewLoopback(format).Run(ctx, func(pcm []byte) {
-			if frames, err := encoder.Encode(pcm); err == nil && len(frames) > 0 {
-				deliver(frames)
-			}
-		})
+		err := winaudio.NewLoopback(format).Run(ctx, deliver)
 		if err == nil || ctx.Err() != nil {
 			return nil
 		}
@@ -77,4 +84,51 @@ func VirtualMicAvailable() bool {
 func VirtualMicSink() (MicSink, error) {
 	return winaudio.NewPlayer(winaudio.Format{Rate: MicRate, Channels: MicChannels},
 		winaudio.PlayerOptions{Device: VirtualMicDevice, Target: 60 * time.Millisecond, Limit: 200 * time.Millisecond})
+}
+
+// WindowsAudioEncoders opens the Work PC's encoder for an audio tier: FLAC
+// from internal/flac, AAC at 96–192 kbit/s and 48 kHz from Media
+// Foundation, and other AAC tiers from DeskFerry's own encoder.
+func WindowsAudioEncoders(tier AudioTier) (AudioTierEncoder, error) {
+	switch tier.Codec {
+	case AudioCodecFLAC:
+		return newFLACTierEncoder(tier)
+	case AudioCodecAAC:
+		if tier.Rate == 48000 && tier.Channels == 2 && tier.Bitrate >= 96_000 && tier.Bitrate <= 192_000 && tier.Bitrate%32_000 == 0 {
+			encoder, err := mfcodec.NewAACEncoder(tier.Rate, tier.Channels, tier.Bitrate)
+			if err != nil {
+				return nil, err
+			}
+			return &aacTierEncoder{tier: tier, encode: encoder.Encode, close: encoder.Close}, nil
+		}
+		return newOwnAACTierEncoder(tier)
+	}
+	return nil, errAudioFormat(0)
+}
+
+// aacTierEncoder wraps an AAC encoder that takes PCM at the tier's rate and
+// channels and returns ADTS frames.
+type aacTierEncoder struct {
+	tier   AudioTier
+	encode func(pcm []byte) ([]byte, error)
+	close  func()
+}
+
+func (e *aacTierEncoder) Start() [][]byte { return nil }
+
+func (e *aacTierEncoder) Encode(pcm []byte) ([][]byte, error) {
+	pcm = ResamplePCM(pcm, 48000, 2, e.tier.Rate, e.tier.Channels)
+	frames, err := e.encode(pcm)
+	if err != nil || len(frames) == 0 {
+		return nil, err
+	}
+	return [][]byte{append([]byte{AudioTagAAC}, frames...)}, nil
+}
+
+func (e *aacTierEncoder) Close() { e.close() }
+
+// newOwnAACTierEncoder opens DeskFerry's own AAC encoder, for the tiers
+// Media Foundation cannot encode (256 kbit/s and the low tiers).
+func newOwnAACTierEncoder(tier AudioTier) (AudioTierEncoder, error) {
+	return nil, fmt.Errorf("%s needs DeskFerry's own AAC encoder", tier.Name)
 }

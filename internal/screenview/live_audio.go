@@ -87,11 +87,17 @@ func (s *liveServer) setAudio(ctx context.Context, enable bool) error {
 	audioCtx, cancel := context.WithCancel(ctx)
 	s.audio.cancel = cancel
 	go func() {
-		err := source.Run(audioCtx, func(adts []byte) {
-			if len(adts) > 0 {
-				s.outbox.sendUrgent(recAudio, adts)
-			}
-		})
+		var err error
+		if pcm, ok := source.(PCMAudioSource); ok && len(s.request.AudioCodecs) > 0 && s.opts.AudioEncoders != nil {
+			// The viewer decodes several formats: adapt quality to the link.
+			err = s.runAdaptiveAudio(audioCtx, pcm)
+		} else {
+			err = source.Run(audioCtx, func(adts []byte) {
+				if len(adts) > 0 {
+					s.outbox.sendUrgent(recAudio, adts)
+				}
+			})
+		}
 		if err != nil && audioCtx.Err() == nil {
 			s.logf("screen audio stopped: %v", err)
 		}

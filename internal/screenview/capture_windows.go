@@ -371,6 +371,7 @@ func RunCaptureHelper(opts HelperOptions) error {
 			StopSharing:     stopSharing,
 			VideoEncoder:    mediaFoundationEncoder,
 			Audio:           WindowsAudioSource,
+			AudioEncoders:   WindowsAudioEncoders,
 			Mic:             mic,
 			Clipboard:       NewWindowsClipboard(WorkClipboardRoot()),
 			ClipboardListen: ListenClipboardPipes,

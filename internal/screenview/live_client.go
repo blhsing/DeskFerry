@@ -67,6 +67,14 @@ type LiveClientOptions struct {
 	// client asks for audio. It runs on the session's reader, so it must not
 	// block.
 	OnAudio func(adts []byte)
+	// AudioCodecs lists the audio formats the client decodes; with
+	// OnAudioRecord the Work PC adapts audio quality to the connection and
+	// sends tagged records (see AudioReceiver) instead of OnAudio's fixed
+	// AAC stream.
+	AudioCodecs []string
+	// OnAudioRecord receives each tagged audio record. It runs on the
+	// session's reader, so it must not block.
+	OnAudioRecord func(record []byte)
 	// DialClipboard opens a second relay connection, for the "clipboard"
 	// service, to carry clipboard sync beside this session; with it and
 	// OnClipboard the client asks for clipboard sync.
@@ -175,8 +183,11 @@ func StartLive(ctx context.Context, rw io.ReadWriteCloser, opts LiveClientOption
 		if opts.VideoDecoder != nil || opts.PassthroughVideo {
 			request.Features = append(request.Features, FeatureH264)
 		}
-		if opts.OnAudio != nil {
+		if opts.OnAudio != nil || opts.OnAudioRecord != nil {
 			request.Features = append(request.Features, FeatureAudio)
+		}
+		if opts.OnAudioRecord != nil {
+			request.AudioCodecs = opts.AudioCodecs
 		}
 		if opts.OnClipboard != nil && opts.DialClipboard != nil {
 			request.Features = append(request.Features, FeatureClipboardSync)
@@ -393,6 +404,13 @@ func (c *LiveClient) SetAudio(ctx context.Context, enable bool) error {
 	return err
 }
 
+// SetAudioQuality pins the Work PC's sound to a tier (an AudioTiers name)
+// or lets it adapt to the connection again (AudioQualityAdaptive).
+func (c *LiveClient) SetAudioQuality(ctx context.Context, tier string) error {
+	_, err := c.Call(ctx, Command{Cmd: "audio_quality", Tier: tier})
+	return err
+}
+
 // SetMic starts or stops sending this PC's microphone; the Work PC accepts
 // it only while control is active and stops it when control ends.
 func (c *LiveClient) SetMic(ctx context.Context, enable bool) error {
@@ -538,6 +556,10 @@ func (c *LiveClient) liveLoop() {
 		case recAudio:
 			if c.opts.OnAudio != nil {
 				c.opts.OnAudio(payload)
+			}
+		case recAudioTagged:
+			if c.opts.OnAudioRecord != nil {
+				c.opts.OnAudioRecord(payload)
 			}
 		case recCursor:
 			record, err := decodeCursor(payload)

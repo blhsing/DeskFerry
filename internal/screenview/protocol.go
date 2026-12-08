@@ -40,6 +40,10 @@ type Request struct {
 	Protocol int    `json:"protocol,omitempty"`
 	Client   string `json:"client,omitempty"`
 	Name     string `json:"name,omitempty"`
+	// AudioCodecs lists the audio formats the client decodes ("flac",
+	// "aac", "mp3"); with it the Work PC adapts audio quality and sends
+	// tagged audio records.
+	AudioCodecs []string `json:"audio_codecs,omitempty"`
 	// User is the viewing person's name as their OS registers it, if known.
 	User        string `json:"user,omitempty"`
 	ClientHello string `json:"client_hello,omitempty"`

@@ -51,6 +51,8 @@ type screenViewer struct {
 	clip        viewerClipboard
 	zoomBox     *walk.ComboBox
 	minFPSBox   *walk.ComboBox
+	qualityBox  *walk.ComboBox
+	audioPin    string // sound quality: "Adaptive" or a tier name
 	minFPS      int
 
 	mu                   sync.Mutex
@@ -312,6 +314,17 @@ func (v *screenViewer) createWindow(title string) error {
 						OnEditingFinished:     v.applyMinFPSSelection,
 					},
 					gap(),
+					toolbarLabel("Sound"),
+					ComboBox{
+						AssignTo:              &v.qualityBox,
+						Editable:              true,
+						Model:                 soundQualityChoices(),
+						Alignment:             AlignHNearVCenter,
+						ToolTipText:           "Sound quality: Adaptive follows the connection, from lossless down to AAC 32k mono; any other choice keeps that quality",
+						OnCurrentIndexChanged: v.applySoundQuality,
+						OnEditingFinished:     v.applySoundQuality,
+					},
+					gap(),
 					tool(&v.fullButton, uikit.IconFullScreen, "Full screen", "", v.toggleFullscreen),
 					tool(nil, uikit.IconCamera, "Save PNG", toolbarTip("Save PNG", "Save the current screen as a PNG image.", ""), v.savePNG),
 					HSpacer{},
@@ -354,6 +367,8 @@ func (v *screenViewer) createWindow(title string) error {
 	// texts are the widest ones the viewer itself writes into them.
 	uikit.FitComboBox(v.zoomBox, widestZoomText)
 	uikit.FitComboBox(v.minFPSBox, strconv.Itoa(screenview.MaxMinFPS))
+	uikit.FitComboBox(v.qualityBox, "")
+	v.showSoundQuality()
 	canvas := &screenCanvasWidget{CustomWidget: v.canvas, viewer: v}
 	if err := walk.InitWrapperWindow(canvas); err != nil {
 		v.mw.Dispose()
@@ -527,7 +542,10 @@ func (v *screenViewer) runSession(ctx context.Context, reconnecting bool) (bool,
 		OnStatus:     v.onStatus,
 		OnCursor:     v.onCursor,
 		OnAudio:      v.onAudio,
-		OnClipboard:  v.onClipboard,
+		// Adaptive audio: the Work PC picks among these as the link allows.
+		AudioCodecs:   viewerAudioCodecs,
+		OnAudioRecord: v.onAudioRecord,
+		OnClipboard:   v.onClipboard,
 		// Clipboard sync runs on its own relay connection.
 		DialClipboard:     v.dialClipboard,
 		ClipboardFilesDir: newClipboardFilesDir,
@@ -567,6 +585,7 @@ func (v *screenViewer) runSession(ctx context.Context, reconnecting bool) (bool,
 	}
 	v.onUI(v.updateControlButtons)
 	go v.applySoundSetting(client)
+	go v.sendSoundQuality(client)
 	go v.applyAutoCopySetting(client)
 	// sessionCtx ends with this session, whichever side ends it.
 	sessionCtx, sessionCancel := context.WithCancel(ctx)
@@ -633,6 +652,9 @@ func (v *screenViewer) updateStats(client *screenview.LiveClient, now time.Time)
 		quality = compression
 	}
 	text := fmt.Sprintf("%s · %dx%d · %.0f fps · %.2f Mbit/s · %s", mode, width, height, fps, mbps, quality)
+	if tier := client.Status().AudioTier; tier != "" && v.soundOn() {
+		text += " · sound " + tier
+	}
 	v.onUI(func() { _ = v.stats.SetText(text) })
 }
 

@@ -82,6 +82,9 @@ type LiveServerOptions struct {
 	Audio AudioSourceFactory
 	// Mic opens the virtual microphone; nil means the Work PC has none.
 	Mic MicSinkFactory
+	// AudioEncoders opens an encoder per audio tier; with an Audio source
+	// that also streams PCM, clients listing audio_codecs get adaptive audio.
+	AudioEncoders AudioTierEncoderFactory
 	// Clipboard is this PC's clipboard for clipboard sync; with
 	// ClipboardListen it is offered to viewers that ask for it.
 	Clipboard ClipboardSource
@@ -140,12 +143,14 @@ type liveServer struct {
 	// frames carries encoded frames, and replies that must follow them, to
 	// the sender goroutine, so capturing and encoding the next frame overlap
 	// with sending this one.
-	frames   chan frameJob
-	audio    audioState
-	clipHub  *clipboardHub
-	clipText atomic.Value // string: a clipboard transfer shown on the banner
-	perf     framePerf
-	video    *videoStream
+	frames    chan frameJob
+	audio     audioState
+	clipHub   *clipboardHub
+	audioTier atomic.Value // string: the audio tier now sent
+	audioPin  atomic.Value // string: the tier the viewer chose, "" for adaptive
+	clipText  atomic.Value // string: a clipboard transfer shown on the banner
+	perf      framePerf
+	video     *videoStream
 	// videoFailures counts encoder failures in this session.
 	videoFailures int
 	// ackedBytes counts acknowledged frame bytes; throughput is the
@@ -396,6 +401,8 @@ func (s *liveServer) dispatch(ctx context.Context, command Command) {
 		s.pushStatusSoon()
 	case "audio":
 		s.reply(command.ID, map[string]bool{"audio": command.Enable}, s.setAudio(ctx, command.Enable))
+	case "audio_quality":
+		s.reply(command.ID, map[string]string{"tier": command.Tier}, s.setAudioQuality(command.Tier))
 	case "mic":
 		err := s.setMic(command.Enable)
 		s.reply(command.ID, map[string]bool{"mic": err == nil && command.Enable}, err)
@@ -943,6 +950,7 @@ func (s *liveServer) status(grid *tileGrid) Status {
 		ForegroundTitle: foreground,
 		Cursor:          [2]int{cursor.X, cursor.Y},
 		Capture:         s.opts.Source.Method(),
+		AudioTier:       s.currentAudioTier(),
 		Compression:     s.rate.describe(s.rate.level),
 		Perf:            s.perf.String(s.rate.lastFPS),
 	}

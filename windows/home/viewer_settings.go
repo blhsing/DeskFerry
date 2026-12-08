@@ -18,6 +18,34 @@ type viewerSettings struct {
 	// AutoCopyOff stops copies on the Work PC from landing on this PC's
 	// clipboard while in control; auto-copy is on by default.
 	AutoCopyOff bool `json:"auto_copy_off,omitempty"`
+	// SoundQuality is the chosen sound quality per destination; missing
+	// means Adaptive.
+	SoundQuality map[string]string `json:"sound_quality,omitempty"`
+}
+
+// loadViewerSoundQuality returns the destination's sound quality choice.
+func loadViewerSoundQuality(destination string) string {
+	if value, ok := loadViewerSettings().SoundQuality[strings.ToLower(destination)]; ok {
+		return value
+	}
+	return soundQualityAdaptive
+}
+
+func saveViewerSoundQuality(destination, value string) error {
+	path, err := viewerSettingsPath()
+	if err != nil {
+		return err
+	}
+	settings := loadViewerSettings()
+	if settings.SoundQuality == nil {
+		settings.SoundQuality = map[string]string{}
+	}
+	if value == soundQualityAdaptive {
+		delete(settings.SoundQuality, strings.ToLower(destination))
+	} else {
+		settings.SoundQuality[strings.ToLower(destination)] = value
+	}
+	return writeViewerSettings(path, settings)
 }
 
 func viewerSettingsPath() (string, error) {

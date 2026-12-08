@@ -83,6 +83,10 @@ func describe(state screenview.SessionState) content {
 		result.title = who + " is viewing your screen"
 		result.caption = captionShared + " · View only"
 	}
+	if activity := strings.TrimSpace(state.Clipboard); activity != "" {
+		// A clipboard copy running for more than a second, with its progress.
+		result.caption += " · " + activity
+	}
 	return result
 }
 

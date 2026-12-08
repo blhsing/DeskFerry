@@ -123,6 +123,8 @@ type Command struct {
 	MaxFPS       int          `json:"max_fps,omitempty"`
 	MinFPS       *int         `json:"min_fps,omitempty"`
 	JPEGQuality  int          `json:"jpeg_quality,omitempty"`
+	// Tier names an audio tier for audio_quality ("adaptive" for none).
+	Tier string `json:"tier,omitempty"`
 }
 
 // Status describes the shared screen and this session's control state.
@@ -138,6 +140,8 @@ type Status struct {
 	ForegroundTitle string `json:"foreground_title,omitempty"`
 	Cursor          [2]int `json:"cursor"`
 	Capture         string `json:"capture,omitempty"`
+	// AudioTier names the audio quality now sent, such as "AAC 128k".
+	AudioTier string `json:"audio_tier,omitempty"`
 	// Compression describes the current compression level.
 	Compression string `json:"compression,omitempty"`
 	// Perf summarizes recent per-frame timings on the Work PC.

@@ -131,7 +131,8 @@ All integers are big-endian and unsigned unless marked signed.
 | `0x10` | frame start | `seq(8) width(4) height(4) flags(1)`; flag `1` = keyframe (client resets its framebuffer to black at this size) |
 | `0x11` | rects | `count(2)` then per rect `x(2) y(2) w(2) h(2) enc(1) len(4) data(len)` |
 | `0x12` | frame end | `seq(8) flags(1)`; flag `1` = lossless (no lossy pixels remain), `2` = settled (no change pending) |
-| `0x14` | audio | one or more ADTS AAC-LC frames of the Work PC's sound, 48000 Hz stereo; sent only to clients that listed `"audio"` in `features`, until they turn it off |
+| `0x14` | audio | one or more ADTS AAC-LC frames of the Work PC's sound, 48000 Hz stereo, 128 kbit/s; sent to clients that listed `"audio"` in `features` but no `audio_codecs`, until they turn it off |
+| `0x17` | tagged audio | adaptive audio for clients that listed `audio_codecs`: `tag(1) stream(2) position(8) data` (see Adaptive audio) |
 | `0x13` | cursor | `x(4, signed) y(4, signed) visible(1) shape_id(4) hot_x(2) hot_y(2) png_len(4) png` ; `png_len` is 0 when the shape is unchanged |
 | `0x20` | message | UTF-8 JSON message (below) |
 | `0x7E` | ping | any bytes |
@@ -228,6 +229,51 @@ so apps on the Work PC hear the viewer from the `CABLE Output` microphone,
 and the sharing banner says the microphone comes from the viewer. Viewers
 keep a jitter buffer of about 60 ms and drop audio rather than let latency
 grow past about 250 ms.
+
+### Adaptive audio
+
+A client that lists the audio formats it decodes in the request's
+`audio_codecs` (`"flac"`, `"aac"`) gets adaptive audio: like the screen, the
+sound picks its quality from the connection. The ladder, best first:
+
+| Tier | Format | Bitrate |
+|---|---|---|
+| lossless | FLAC, 48 kHz stereo, 960-sample (20 ms) frames | about 0.3–1.1 Mbit/s, near 0 in silence |
+| AAC 256k | AAC-LC, 48 kHz stereo | 256 kbit/s |
+| AAC 192k / 160k / 128k / 96k | AAC-LC, 48 kHz stereo | as named |
+| AAC 64k | AAC-LC, 32 kHz stereo | 64 kbit/s |
+| AAC 32k mono | AAC-LC, 24 kHz mono | 32 kbit/s |
+
+The Work PC starts at AAC 128k (or the nearest tier the client decodes). Every
+second it compares the tier with a quarter of the screen's measured delivery
+rate: it steps down at once when the tier exceeds that share or audio records
+were dropped, and steps up one tier after 10 seconds without trouble when the
+next tier needs no more than two thirds of the share. `status` reports the
+tier as `audio_tier`.
+
+Tagged audio records (`0x17`) replace `0x14` for such clients:
+`tag(1) stream(2) position(8) data`, big-endian.
+
+- `stream` numbers the encoder that made the record; it changes with the tier.
+- `position` counts 48 kHz frames of the Work PC's sound since audio started,
+  at the start of the PCM that produced the data (codec delays not included).
+- Tags: `1` ADTS AAC-LC frames (rate and channels in each header); `3` a FLAC
+  stream's config, `fLaC` plus a STREAMINFO block with the last-metadata flag,
+  sent first on each FLAC stream; `4` one FLAC frame.
+
+Switching cannot be heard: when the tier changes, the Work PC keeps the old
+stream going for 400 ms beside the new one. The client always holds back
+about 40 ms of decoded sound; once it has decoded 200 ms of the new stream it
+finds where the new stream continues what it played — by normalised
+cross-correlation of the last 100 ms played and held against the new stream
+(both resampled to 48 kHz stereo), which absorbs the codecs' different
+delays — then crossfades from the held old sound into the new stream over
+20 ms (raised cosine) and drops the old stream. When the sound is too quiet
+to line up, it cuts at the end of the held sound, which is inaudible.
+Records of an older stream arriving after the switch are ignored.
+`internal/screenview/live_audio_tiers.go` (`AudioReceiver`) is the reference
+implementation; viewers convert every tier to 48 kHz stereo before mixing,
+so the output device never changes.
 
 ## Clipboard sync
 
@@ -398,21 +444,26 @@ Agent to page:
   `width`, `height`, `desktop`, `locked`, `foreground_title`, `stats`
   (`fps`, `kbps`, `quality` as numbers), `audio` and `mic` (the Work PC's
   capabilities), `sound` (the page's sound setting), `mic_active`,
-  `clipboard_sync` (the Work PC pushes its copies) and `auto_copy` (the
-  page's auto-copy setting).
+  `clipboard_sync` (the Work PC syncs its clipboard), `clipboard_channel`
+  (the clipboard connection is open) and `clipboard_sync_on` (the page's
+  Sync clipboard setting).
 - Text JSON `{"type":"cursor","x","y","visible","hot_x","hot_y","shape_id",
   "shape"}`; `shape` is a `data:image/png;base64,...` URL sent only the first
   time a `shape_id` appears.
-- Text JSON `{"type":"clipboard","text"}` answering `clipboard_get`, and
-  `{"type":"error","error"}` for a failed page command; a failed `sound`,
-  `mic` or `clipboard_sync` command adds `"for":"sound"`, `"for":"mic"` or
-  `"for":"clipboard_sync"`, and a copy that could not be put on the Mac's
-  pasteboard is reported with `"for":"clipboard"`.
-- Text JSON `{"type":"clipboard_copied","summary":"formatted text and 2 files","omitted":[...]}`
-  after a copy pushed by the Work PC was put on the Mac's pasteboard. The
-  agent writes the pasteboard itself (with `osascript` and AppKit), so this
-  works without the page having focus; files are kept under
-  `~/Library/Caches/DeskFerry/clipboard/` until the next copy.
+- Text JSON `{"type":"error","error"}` for a failed page command; a failed
+  `sound`, `mic` or `clipboard_sync` command adds `"for":"sound"`,
+  `"for":"mic"` or `"for":"clipboard_sync"`. Clipboard sync reports
+  `{"type":"error","for":"clipboard","direction":"in"|"out","summary","error"}`
+  for a copy that failed, and `{"type":"error","for":"clipboard_unavailable","error"}`
+  once when the clipboard connection cannot be opened.
+- Text JSON `{"type":"clipboard_progress","direction":"in"|"out","text"}` while
+  a copy that has run for more than a second is in flight, and
+  `{"type":"clipboard_copied","direction":"in"|"out","summary","omitted":[...]}`
+  when a copy from the Work PC is on the Mac's pasteboard (`in`) or the Work PC
+  applied the Mac's copy (`out`). The agent reads and writes the pasteboard
+  itself (with `osascript` and AppKit), so this works without the page having
+  focus; received files are kept under `~/Library/Caches/DeskFerry/clipboard/`
+  until the next copy.
 - Binary frame messages, big-endian:
   - `0x01` frame start: `seq(4) width(4) height(4) keyframe(1)`; on a
     keyframe or size change the page resets its canvas to that size.
@@ -430,8 +481,7 @@ sends a fresh keyframe once the page catches up.
 Page to agent (text JSON): `{"type":"start"}`, `{"type":"stop"}`,
 `{"type":"ack","seq"}`, `{"type":"control","enable":bool}`,
 `{"type":"input","events":[...]}` (events as in *Input events*),
-`{"type":"sas"}`, `{"type":"refresh"}`, `{"type":"clipboard_get"}`,
-`{"type":"clipboard_set","text"}`, `{"type":"sound","enable":bool}`,
+`{"type":"sas"}`, `{"type":"refresh"}`, `{"type":"sound","enable":bool}`,
 `{"type":"mic","enable":bool}`, `{"type":"clipboard_sync","enable":bool}`
 (sent on every socket open and when the toggle changes; the agent applies it to
 each session); and binary `0x05` followed by microphone PCM
