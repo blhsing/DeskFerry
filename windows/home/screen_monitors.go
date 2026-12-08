@@ -671,7 +671,7 @@ func (v *screenViewer) openBar(owner *monitorView) {
 				MinSize:     Size{Width: 20, Height: uikit.ButtonHeight},
 				MaxSize:     Size{Width: 20, Height: uikit.ButtonHeight},
 				ToolTipText: "Drag to move the controls",
-				Paint: func(canvas *walk.Canvas, bounds walk.Rectangle) error {
+				Paint: func(canvas *walk.Canvas, _ walk.Rectangle) error {
 					// Fill with the bar's colour: a custom widget draws over
 					// the default light window background otherwise.
 					brush, err := walk.NewSolidColorBrush(uikit.ColorDarkSurface)
@@ -687,7 +687,9 @@ func (v *screenViewer) openBar(owner *monitorView) {
 						return err
 					}
 					defer font.Dispose()
-					return canvas.DrawTextPixels("⋮⋮", font, uikit.ColorDarkTextSecondary, bounds, walk.TextCenter|walk.TextVCenter|walk.TextSingleLine)
+					// bounds is in 1/96 inch; draw in the grip's own pixels so the
+					// dots are centred at every DPI.
+					return canvas.DrawTextPixels("⋮⋮", font, uikit.ColorDarkTextSecondary, grip.ClientBoundsPixels(), walk.TextCenter|walk.TextVCenter|walk.TextSingleLine)
 				},
 				// Dragging moves the bar with the pointer: Windows' own
 				// title-bar drag does not start on a window without one.

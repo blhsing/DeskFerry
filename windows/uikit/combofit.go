@@ -8,6 +8,7 @@ import (
 
 	"github.com/lxn/walk"
 	"github.com/lxn/win"
+	"golang.org/x/sys/windows"
 )
 
 // comboBoxInfo is the Win32 COMBOBOXINFO structure.
@@ -51,6 +52,7 @@ func FitComboBox(box *walk.ComboBox, extra ...string) {
 		}
 	}
 	fit()
+	centreComboBox(box)
 	// A DPI change rescales the box, which is the cue to measure again with
 	// the font of the new DPI.
 	box.SizeChanged().Attach(fit)
@@ -123,4 +125,49 @@ func comboChromeWidth(hwnd win.HWND, dpi int) int {
 		chrome += 2 * int(win.GetSystemMetricsForDpi(win.SM_CXEDGE, uint32(dpi)))
 	}
 	return chrome
+}
+
+var (
+	comctl32              = windows.NewLazySystemDLL("comctl32.dll")
+	procSetWindowSubclass = comctl32.NewProc("SetWindowSubclass")
+	procDefSubclassProc   = comctl32.NewProc("DefSubclassProc")
+	comboCentreCallback   = syscall.NewCallback(comboCentreProc)
+	comboCentreSubclassID = uintptr(0x44464343) // "DFCC"
+)
+
+// windowPos is the Win32 WINDOWPOS structure.
+type windowPos struct {
+	hwnd, insertAfter win.HWND
+	x, y, cx, cy      int32
+	flags             uint32
+}
+
+// centreComboBox keeps a combo box vertically centred where the layout puts
+// it. walk sizes a combo box from a guess in dialog units and centres that
+// height, but Windows keeps the box as tall as its font needs and its top
+// where walk put it, so the box sat a few pixels high beside buttons.
+func centreComboBox(box *walk.ComboBox) {
+	procSetWindowSubclass.Call(uintptr(box.Handle()), comboCentreCallback, comboCentreSubclassID, 0)
+}
+
+func comboCentreProc(hwnd win.HWND, msg uint32, wParam, lParam, _, _ uintptr) uintptr {
+	if msg == win.WM_WINDOWPOSCHANGING && lParam != 0 {
+		pos := (*windowPos)(*(*unsafe.Pointer)(unsafe.Pointer(&lParam)))
+		if pos.flags&(win.SWP_NOMOVE|win.SWP_NOSIZE) == 0 {
+			var rect win.RECT
+			win.GetWindowRect(hwnd, &rect)
+			pos.y += centreOffset(pos.cy, rect.Bottom-rect.Top)
+		}
+	}
+	result, _, _ := procDefSubclassProc.Call(uintptr(hwnd), uintptr(msg), wParam, lParam)
+	return result
+}
+
+// centreOffset is how far down to move a box of the given real height to
+// centre it in the height the layout gave it.
+func centreOffset(given, real int32) int32 {
+	if real <= 0 || given <= real {
+		return 0
+	}
+	return (given - real) / 2
 }

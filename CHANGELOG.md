@@ -1,5 +1,11 @@
 # Release Notes
 
+## 0.21.3 - 2026-12-08
+
+- Centre the full-screen bar's grip dots. They were drawn in a box measured in 1/96 inch, so on high-DPI screens they sat in the grip's top-left part.
+- Line up the toolbar's lists with its buttons. walk centred each list on a guessed height, but Windows keeps a list as tall as its font, so the Zoom, Display, Min fps and Sound lists sat a few pixels high (about 3 at 200% scaling). Lists are now centred on their real height, in every DeskFerry window.
+- Stop the Screen Viewer from laying its whole window out again every second. The frame-rate figures at the bottom changed width with each update, which repositioned every toolbar control and redrew the toolbar about nine times a second; they are now drawn in place. This is the likely cause of the picture flashing in a window that is not maximized.
+
 ## 0.21.2 - 2026-12-08
 
 - Fix full screen and the Monitors choices in the Windows Screen Viewer. The Monitors dialog read its choices after closing, when its lists were already gone, so every OK saved "Nothing" for every monitor; full screen with All monitors then had nowhere to show the Work PC and did nothing. The dialog now saves what you choose, and a saved map that shows nothing on any monitor (as 0.21.0 and 0.21.1 saved) counts as not set, so full screen goes back to the default: the Work PC's main monitor on this PC's main monitor, then in order.

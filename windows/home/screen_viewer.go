@@ -39,7 +39,7 @@ type screenViewer struct {
 	viewport    *walk.ScrollView
 	canvas      *walk.CustomWidget
 	status      *walk.Label
-	stats       *walk.Label
+	stats       *statsLine
 	liveButton  *uikit.IconButton
 	control     *uikit.IconButton
 	cadButton   *uikit.IconButton
@@ -287,6 +287,7 @@ func (v *screenViewer) createWindow(title string) error {
 	gap := func() Widget {
 		return HSpacer{Size: uikit.Space4, MinSize: Size{Width: uikit.Space4}, MaxSize: Size{Width: uikit.Space4}}
 	}
+	var statsWidget *walk.CustomWidget
 	window := MainWindow{
 		AssignTo:   &v.mw,
 		Title:      title,
@@ -387,11 +388,20 @@ func (v *screenViewer) createWindow(title string) error {
 			},
 			Composite{
 				Background: SolidColorBrush{Color: uikit.ColorDarkSurfaceSubtle},
-				Layout:     HBox{Margins: Margins{Left: uikit.Space12, Top: uikit.Space4, Right: uikit.Space12, Bottom: uikit.Space4}},
+				// One line: the drawn figures would otherwise let the bar grow.
+				MaxSize: Size{Height: 16 + 2*uikit.Space4},
+				Layout:  HBox{Margins: Margins{Left: uikit.Space12, Top: uikit.Space4, Right: uikit.Space12, Bottom: uikit.Space4}},
 				Children: []Widget{
 					Label{AssignTo: &v.status, Text: "Connecting to the Work screen service...", Font: uikit.CaptionFont(), TextColor: uikit.ColorDarkTextMuted, EllipsisMode: EllipsisEnd},
-					HSpacer{},
-					Label{AssignTo: &v.stats, Font: uikit.CaptionFont(), TextColor: uikit.ColorDarkTextMuted},
+					// Drawn, not a Label: a label's new width lays the whole
+					// window out again every second, repositioning the toolbar.
+					CustomWidget{
+						AssignTo:      &statsWidget,
+						StretchFactor: 1,
+						MinSize:       Size{Height: 16},
+						MaxSize:       Size{Height: 16},
+						PaintPixels:   func(canvas *walk.Canvas, _ walk.Rectangle) error { return v.stats.paint(canvas) },
+					},
 				},
 			},
 		},
@@ -399,6 +409,7 @@ func (v *screenViewer) createWindow(title string) error {
 	if err := window.Create(); err != nil {
 		return err
 	}
+	v.stats = &statsLine{widget: statsWidget}
 	uikit.ResizeWindow(v.mw, 1100, 760)
 	// The drop-downs are exactly as wide as their widest value; the extra
 	// texts are the widest ones the viewer itself writes into them.
@@ -698,23 +709,53 @@ func (v *screenViewer) updateStats(client *screenview.LiveClient, now time.Time)
 	if tier := client.Status().AudioTier; tier != "" && v.soundOn() {
 		text += " · sound " + tier
 	}
-	v.onUI(func() {
-		// A new width lays the window out again, which closes an open list
-		// under the pointer; the next update shows the figures.
-		if !v.listOpen() {
-			_ = v.stats.SetText(text)
-		}
-	})
+	v.onUI(func() { _ = v.stats.SetText(text) })
 }
 
-// listOpen reports that one of the toolbar's lists is open.
-func (v *screenViewer) listOpen() bool {
-	for _, box := range []*walk.ComboBox{v.zoomBox, v.minFPSBox, v.qualityBox, v.displayBox} {
-		if box != nil && box.SendMessage(cbGetDroppedState, 0, 0) != 0 {
-			return true
-		}
+// statsLine shows the session's figures at the right of the status bar. It
+// repaints itself on a change instead of asking for a new layout.
+type statsLine struct {
+	widget *walk.CustomWidget
+	text   string
+}
+
+func (s *statsLine) SetText(text string) error {
+	if s == nil || s.widget == nil || text == s.text {
+		return nil
 	}
-	return false
+	s.text = text
+	// No erase: paint fills the background itself, so the text never blinks.
+	win.InvalidateRect(s.widget.Handle(), nil, false)
+	return nil
+}
+
+func (s *statsLine) Text() string { return s.text }
+
+func (s *statsLine) Handle() win.HWND { return s.widget.Handle() }
+
+func (s *statsLine) paint(canvas *walk.Canvas) error {
+	if s == nil {
+		return nil
+	}
+	bounds := s.widget.ClientBoundsPixels()
+	brush, err := walk.NewSolidColorBrush(uikit.ColorDarkSurfaceSubtle)
+	if err != nil {
+		return err
+	}
+	defer brush.Dispose()
+	if err := canvas.FillRectanglePixels(brush, bounds); err != nil {
+		return err
+	}
+	if s.text == "" {
+		return nil
+	}
+	caption := uikit.CaptionFont()
+	font, err := walk.NewFont(caption.Family, caption.PointSize, 0)
+	if err != nil {
+		return err
+	}
+	defer font.Dispose()
+	return canvas.DrawTextPixels(s.text, font, uikit.ColorDarkTextMuted, bounds, walk.TextRight|walk.TextVCenter|walk.TextSingleLine|walk.TextEndEllipsis)
 }
 
 // onFrame copies the dirty rectangles into the GDI buffer.
