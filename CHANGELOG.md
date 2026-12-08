@@ -1,5 +1,14 @@
 # Release Notes
 
+## 0.21.0 - 2026-12-08
+
+- Show a multi-monitor Work PC in several windows. **Split monitors** in the Windows Screen Viewer and the macOS viewer shows each Work PC monitor in a window of its own (on Windows the main window keeps the first). All windows share one session, so there is still one stream, one sound and one clipboard.
+- Show the Work PC full screen across this PC's monitors. **Full screen** now shows each Work PC monitor on the local monitor chosen for it in a new **Monitors** dialog, remembered per destination (by default the Work PC's main monitor on this PC's main monitor, then left to right; with one local monitor, what the window shows). In full screen the toolbar becomes a floating bar of controls that starts at the top centre of the first monitor and can be dragged by its grip, so it no longer takes space from the Work PC's screen; Esc leaves full screen while you are not in control. On the Mac this needs Chrome or Edge with permission to manage windows; other browsers fill the screen the viewer is on.
+- Stop taking the Work PC's Windows session back from Remote Desktop. While a screen session was open, the Work service reattached a disconnected Windows session to the console so it could be viewed; but signing in over RDP disconnects the session for a moment first, so DeskFerry pulled it back and the RDP client stayed on "Please wait". The Work service now reattaches a session only after it has been disconnected for a minute and while no other session is connecting or connected over Remote Desktop; a session signed in over RDP is viewed where it is.
+- Fix clipboard sync in the Windows Screen Viewer: the viewer closed its clipboard connection right after opening it, so the Work PC saw it end before it started (`clipboard channel refused ... EOF`) and copies never synced, since 0.18.0. The connection now stays open for the session.
+- Keep the macOS viewer's settings across restarts: the control panel now reuses its previous local port, so the browser keeps the viewer's remembered sound quality, display, clipboard sync and monitor choices.
+- Drop "(main)" from monitor names in the Display lists.
+
 ## 0.20.0 - 2026-12-08
 
 - View every monitor of the Work PC. Sessions now share all of its monitors by default, arranged as in its Windows display settings, and a new **Display** list in the Windows Screen Viewer, the macOS Home page and the Android viewer shows all monitors or any one of them, remembered per destination. Clicks, the pointer and AI-agent coordinates follow the shown area, so the mouse reaches every monitor. The list follows monitors being added, removed or rearranged. Windows draws only the main monitor on its lock and sign-in screens, so the others show black there. AI agents get `list_displays` and `select_display`. Older viewers keep seeing the main monitor; a viewer talking to an older Work PC shows no Display list.

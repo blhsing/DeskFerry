@@ -1,0 +1,39 @@
+/* A window showing one Work PC monitor (or all of them). The picture is
+   letterboxed on black; in full screen a floating bar of controls can be
+   dragged around. Follows docs/design-system.md like screen.css. */
+:root {
+  color-scheme: dark;
+  --surface: #111A2E;
+  --border: #2C3A5A;
+  --text: #F2F4F7;
+  --text-secondary: #C2C9D6;
+  --primary: #4F8BFF;
+  --primary-on: #FFFFFF;
+  --hover: rgba(255, 255, 255, .07);
+  --focus: 0 0 0 3px rgba(79, 139, 255, .4);
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color: var(--text); font: 400 13px/1.4 var(--font); }
+[hidden] { display: none !important; }
+canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+.fill-hint {
+  position: fixed; right: 16px; bottom: 16px; z-index: 5;
+  padding: 8px 14px; font: 500 13px/1.4 var(--font); color: var(--text);
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px; cursor: pointer;
+}
+.fill-hint:focus-visible, .float-bar button:focus-visible { outline: none; box-shadow: var(--focus); }
+.float-bar {
+  position: fixed; left: 0; top: 12px; z-index: 10;
+  display: flex; align-items: center; gap: 4px; padding: 4px 8px 4px 4px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .5);
+}
+.float-bar .grip { padding: 0 6px; font-size: 16px; color: var(--text-secondary); cursor: grab; user-select: none; touch-action: none; }
+.float-bar button {
+  height: 30px; padding: 0 10px; font: 500 13px/1 var(--font); color: var(--text);
+  background: transparent; border: 1px solid transparent; border-radius: 6px; cursor: pointer;
+}
+.float-bar button:hover { background: var(--hover); }
+.float-bar button[aria-pressed="true"] { background: var(--primary); color: var(--primary-on); }
+.float-bar button:disabled { opacity: .45; cursor: not-allowed; }

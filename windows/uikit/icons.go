@@ -68,6 +68,18 @@ var (
 		path(false, 7, 6.25, 8.25, 4.25, 11.75, 4.25, 13, 6.25),
 		ring(10, 11.25, 2.75),
 	)
+	// IconSplit is two monitors side by side, for one window per monitor.
+	IconSplit = newIcon("split",
+		outline(3.25, 4.75, 6, 7.5, 1.5), outline(10.75, 4.75, 6, 7.5, 1.5),
+		stroke(6.25, 12.25, 6.25, 15.25), stroke(13.75, 12.25, 13.75, 15.25),
+		stroke(4.75, 15.25, 7.75, 15.25), stroke(12.25, 15.25, 15.25, 15.25),
+	)
+	// IconMonitors is a monitor with an arrow onto another, for choosing
+	// which monitor shows what.
+	IconMonitors = newIcon("monitors",
+		outline(3.25, 3.75, 8.5, 6.5, 1.5), outline(8.25, 9.75, 8.5, 6.5, 1.5),
+		stroke(5.5, 12.25, 5.5, 16.25), path(false, 3.75, 14.5, 5.5, 16.25, 7.25, 14.5),
+	)
 )
 
 // Icons lists the shared icon set.
@@ -75,5 +87,6 @@ func Icons() []Icon {
 	return []Icon{
 		IconPlay, IconStop, IconPointer, IconKeyboard, IconClipboardSync, IconClipboardSyncOff,
 		IconSpeaker, IconSpeakerOff, IconMicrophone, IconMicrophoneOff, IconFullScreen, IconFullScreenExit, IconCamera,
+		IconSplit, IconMonitors,
 	}
 }

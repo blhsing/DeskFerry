@@ -283,9 +283,10 @@ func (s *macScreenSocket) pushState() {
 		state["clipboard_channel"] = !client.Legacy() && client.ClipboardAvailable()
 		if !client.Legacy() && client.HasCapability(screenview.CapabilityDisplays) {
 			displays, shared := client.Displays()
-			list := make([]map[string]string, 0, len(displays))
+			list := make([]map[string]any, 0, len(displays))
 			for _, display := range displays {
-				list = append(list, map[string]string{"id": display.ID, "label": screenview.DisplayLabel(display)})
+				list = append(list, map[string]any{"id": display.ID, "label": screenview.DisplayLabel(display), "name": display.Name,
+					"x": display.X, "y": display.Y, "width": display.Width, "height": display.Height, "primary": display.Primary})
 			}
 			state["displays"], state["display"] = list, shared
 		}

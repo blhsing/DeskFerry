@@ -1,0 +1,680 @@
+//go:build windows
+
+package homewindows
+
+import (
+	"image"
+	"strings"
+
+	"github.com/lxn/walk"
+	. "github.com/lxn/walk/declarative"
+	"github.com/lxn/win"
+
+	"deskferry/internal/screenview"
+	"deskferry/windows/uikit"
+)
+
+// A Work PC with several monitors can be shown one window per monitor
+// (Split monitors), or full screen with each of its monitors on a monitor of
+// this PC (Full screen, set up with Monitors…). The session keeps sharing all
+// of the Work PC's monitors as one picture, and each window draws its
+// monitor's part of it, so there is one stream, one sound and one clipboard
+// whatever the windows. In full screen the toolbar becomes a floating bar.
+
+var (
+	patBltScreen        = gdi32ScreenViewer.NewProc("PatBlt")
+	setWindowLongPtrSVW = user32ScreenViewer.NewProc("SetWindowLongPtrW")
+	getWindowLongPtrSVW = user32ScreenViewer.NewProc("GetWindowLongPtrW")
+)
+
+const (
+	blackness       = 0x00000042
+	gwlStyle        = -16
+	gwlExStyle      = -20
+	gwlpHwndParent  = -8
+	wsPopup         = 0x80000000
+	wsVisible       = 0x10000000
+	wsBorder        = 0x00800000
+	wsClipChildren  = 0x02000000
+	wsExToolWindow  = 0x00000080
+	swpFrameChanged = 0x0020
+	wmNCLButtonDown = 0x00A1
+	htCaption       = 2
+	vkEscape        = 0x1B
+)
+
+// displayRect is the part of the frame a Work PC monitor fills: the whole
+// frame for "" or DisplayAll, or when the session shares only one monitor.
+func (v *screenViewer) displayRect(id string) image.Rectangle {
+	v.frameMu.Lock()
+	frame := image.Rect(0, 0, v.frameWidth, v.frameHeight)
+	v.frameMu.Unlock()
+	if id == "" || id == screenview.DisplayAll {
+		return frame
+	}
+	client := v.liveClient()
+	if client == nil || !client.HasCapability(screenview.CapabilityDisplays) {
+		return frame
+	}
+	displays, shared := client.Displays()
+	return displayFrameRect(displays, shared, id, frame)
+}
+
+// displayFrameRect places monitor id inside frame, which shows every
+// monitor's bounding box when shared is DisplayAll.
+func displayFrameRect(displays []screenview.Display, shared, id string, frame image.Rectangle) image.Rectangle {
+	if shared != screenview.DisplayAll && shared != "" {
+		return frame
+	}
+	var union image.Rectangle
+	for _, display := range displays {
+		union = union.Union(display.Rect())
+	}
+	for _, display := range displays {
+		if strings.EqualFold(display.ID, id) {
+			if rect := display.Rect().Sub(union.Min).Intersect(frame); !rect.Empty() {
+				return rect
+			}
+		}
+	}
+	return frame
+}
+
+// mainSource is the part of the frame the main window shows.
+func (v *screenViewer) mainSource() image.Rectangle { return v.displayRect(v.mainDisplay) }
+
+// fitRect centres size, scaled to fit width x height.
+func fitRect(size image.Point, width, height int) image.Rectangle {
+	if size.X <= 0 || size.Y <= 0 || width <= 0 || height <= 0 {
+		return image.Rectangle{}
+	}
+	scale := min(float64(width)/float64(size.X), float64(height)/float64(size.Y))
+	w, h := max(1, int(float64(size.X)*scale+0.5)), max(1, int(float64(size.Y)*scale+0.5))
+	x, y := (width-w)/2, (height-h)/2
+	return image.Rect(x, y, x+w, y+h)
+}
+
+// monitorView is a window showing one Work PC monitor (or all of them).
+type monitorView struct {
+	viewer     *screenViewer
+	displayID  string
+	fullscreen bool
+	mw         *walk.MainWindow
+	canvas     *walk.CustomWidget
+	closing    bool
+}
+
+type monitorViewCanvas struct {
+	*walk.CustomWidget
+	view *monitorView
+}
+
+func (c *monitorViewCanvas) WndProc(hwnd win.HWND, msg uint32, wParam, lParam uintptr) uintptr {
+	v := c.view.viewer
+	if v.controlling.Load() {
+		if handled, result := v.handleControlMessage(hwnd, msg, wParam, lParam); handled {
+			return result
+		}
+	} else {
+		switch msg {
+		case win.WM_LBUTTONDOWN:
+			win.SetFocus(hwnd)
+		case win.WM_KEYDOWN:
+			if wParam == vkEscape && v.mapped {
+				v.onUI(v.exitFullscreen)
+				return 0
+			}
+		}
+	}
+	if msg == win.WM_GETDLGCODE {
+		return win.DLGC_WANTALLKEYS
+	}
+	return c.CustomWidget.WndProc(hwnd, msg, wParam, lParam)
+}
+
+// mapping is the frame area the view shows and where on its canvas.
+func (view *monitorView) mapping() (image.Rectangle, image.Rectangle) {
+	source := view.viewer.displayRect(view.displayID)
+	bounds := view.canvas.ClientBoundsPixels()
+	return source, fitRect(source.Size(), bounds.Width, bounds.Height)
+}
+
+func (view *monitorView) paint(canvas *walk.Canvas, _ walk.Rectangle) error {
+	source, dst := view.mapping()
+	bounds := view.canvas.ClientBoundsPixels()
+	hdc := canvas.HDC()
+	// Black bars around the picture.
+	for _, bar := range []image.Rectangle{
+		image.Rect(0, 0, bounds.Width, dst.Min.Y), image.Rect(0, dst.Max.Y, bounds.Width, bounds.Height),
+		image.Rect(0, dst.Min.Y, dst.Min.X, dst.Max.Y), image.Rect(dst.Max.X, dst.Min.Y, bounds.Width, dst.Max.Y),
+	} {
+		if !bar.Empty() {
+			patBltScreen.Call(uintptr(hdc), uintptr(bar.Min.X), uintptr(bar.Min.Y), uintptr(bar.Dx()), uintptr(bar.Dy()), blackness)
+		}
+	}
+	v := view.viewer
+	v.frameMu.Lock()
+	v.paintFrameLocked(hdc, source, dst)
+	v.frameMu.Unlock()
+	return nil
+}
+
+// openView opens a window on a Work PC monitor: a normal window at bounds,
+// or a borderless one covering bounds in full screen.
+func (v *screenViewer) openView(displayID, title string, bounds walk.Rectangle, fullscreen bool) (*monitorView, error) {
+	view := &monitorView{viewer: v, displayID: displayID, fullscreen: fullscreen}
+	window := MainWindow{
+		AssignTo:   &view.mw,
+		Title:      title,
+		Icon:       appIcon(),
+		Background: SolidColorBrush{Color: walk.RGB(0, 0, 0)},
+		MinSize:    Size{Width: 320, Height: 200},
+		Layout:     VBox{MarginsZero: true, Spacing: 0},
+		Children: []Widget{
+			CustomWidget{
+				AssignTo:            &view.canvas,
+				Background:          SolidColorBrush{Color: walk.RGB(0, 0, 0)},
+				PaintPixels:         view.paint,
+				InvalidatesOnResize: true,
+				ClearsBackground:    false,
+			},
+		},
+	}
+	if err := window.Create(); err != nil {
+		return nil, err
+	}
+	wrapper := &monitorViewCanvas{CustomWidget: view.canvas, view: view}
+	if err := walk.InitWrapperWindow(wrapper); err != nil {
+		view.mw.Dispose()
+		return nil, err
+	}
+	hwnd := view.mw.Handle()
+	if fullscreen {
+		setWindowLongPtrSVW.Call(uintptr(hwnd), uintptr(int32ToUintptr(gwlStyle)), wsPopup|wsVisible|wsClipChildren)
+		win.SetWindowPos(hwnd, win.HWND_TOP, int32(bounds.X), int32(bounds.Y), int32(bounds.Width), int32(bounds.Height), swpFrameChanged)
+	} else {
+		_ = view.mw.SetBoundsPixels(bounds)
+	}
+	view.mw.Closing().Attach(func(_ *bool, _ walk.CloseReason) {
+		if !view.closing {
+			v.onUI(func() { v.viewClosedByUser(view) })
+		}
+	})
+	view.mw.Show()
+	return view, nil
+}
+
+func int32ToUintptr(value int32) uintptr { return uintptr(value) }
+
+func (view *monitorView) close() {
+	view.closing = true
+	view.mw.Close()
+}
+
+func (v *screenViewer) viewFor(hwnd win.HWND) *monitorView {
+	for _, view := range v.views {
+		if view.canvas != nil && view.canvas.Handle() == hwnd {
+			return view
+		}
+	}
+	return nil
+}
+
+// ownsCanvas reports whether hwnd is one of this viewer's canvases, where
+// keys go to the Work PC while controlling.
+func (v *screenViewer) ownsCanvas(hwnd win.HWND) bool {
+	if hwnd == 0 {
+		return false
+	}
+	if v.canvas != nil && v.canvas.Handle() == hwnd {
+		return true
+	}
+	return v.viewFor(hwnd) != nil
+}
+
+func (v *screenViewer) invalidateViews() {
+	for _, view := range v.views {
+		if view.canvas != nil {
+			win.InvalidateRect(view.canvas.Handle(), nil, false)
+		}
+	}
+}
+
+func (v *screenViewer) closeViews() {
+	views := v.views
+	v.views = nil
+	for _, view := range views {
+		view.close()
+	}
+}
+
+// viewClosedByUser ends split windows or full screen when one of their
+// windows is closed.
+func (v *screenViewer) viewClosedByUser(view *monitorView) {
+	switch {
+	case v.mapped:
+		v.exitFullscreen()
+	case v.split:
+		v.setSplit(false)
+	}
+}
+
+// shareAllForViews makes the session share every monitor while windows
+// show them separately, remembering the display to go back to.
+func (v *screenViewer) shareAllForViews(client *screenview.LiveClient) {
+	if client == nil || !client.HasCapability(screenview.CapabilityDisplays) {
+		return
+	}
+	if _, shared := client.Displays(); shared != screenview.DisplayAll && shared != "" {
+		if v.restoreShare == "" {
+			v.restoreShare = shared
+		}
+		go v.sendDisplay(client, screenview.DisplayAll)
+	}
+}
+
+func (v *screenViewer) restoreShareAfterViews() {
+	id := v.restoreShare
+	v.restoreShare = ""
+	if client := v.liveClient(); client != nil && id != "" && !v.split && !v.mapped {
+		go v.sendDisplay(client, id)
+	}
+}
+
+// splitPossible reports whether the session shows several Work PC monitors.
+func (v *screenViewer) workDisplays() []screenview.Display {
+	client := v.liveClient()
+	if client == nil || client.Legacy() || !client.HasCapability(screenview.CapabilityDisplays) {
+		return nil
+	}
+	displays, _ := client.Displays()
+	return displays
+}
+
+func (v *screenViewer) toggleSplit() { v.setSplit(!v.split) }
+
+// setSplit shows each Work PC monitor in a window of its own (the main
+// window keeps the first), or goes back to one window.
+func (v *screenViewer) setSplit(on bool) {
+	if on == v.split || v.mapped {
+		return
+	}
+	if !on {
+		v.split = false
+		v.closeViews()
+		v.mainDisplay = ""
+		v.restoreShareAfterViews()
+		v.afterViewsChanged()
+		return
+	}
+	displays := v.workDisplays()
+	if len(displays) < 2 {
+		v.setStatus("The Work PC has one monitor.")
+		return
+	}
+	v.split = true
+	v.shareAllForViews(v.liveClient())
+	v.mainDisplay = displays[0].ID
+	main := v.mw.BoundsPixels()
+	for index, display := range displays[1:] {
+		size := fitRect(image.Pt(display.Width, display.Height), max(480, main.Width*3/4), max(320, main.Height*3/4))
+		bounds := walk.Rectangle{X: main.X + 48*(index+1), Y: main.Y + 48*(index+1), Width: size.Dx(), Height: size.Dy() + 40}
+		view, err := v.openView(display.ID, v.mw.Title()+" — "+display.Name, bounds, false)
+		if err != nil {
+			v.setStatus("Could not open a window for " + display.Name + ": " + err.Error())
+			continue
+		}
+		v.views = append(v.views, view)
+	}
+	v.afterViewsChanged()
+}
+
+func (v *screenViewer) afterViewsChanged() {
+	v.mu.Lock()
+	v.renderWidth, v.renderHeight = 0, 0
+	v.mu.Unlock()
+	v.layoutScreen()
+	if v.canvas != nil {
+		win.InvalidateRect(v.canvas.Handle(), nil, false)
+	}
+	if client := v.liveClient(); client != nil {
+		displays, shared := client.Displays()
+		v.displayKey = "" // refresh the Display list's enabled state
+		v.showDisplays(displays, shared)
+	}
+	v.updateControlButtons()
+}
+
+// fullscreenAssignment is what one of this PC's monitors shows in full
+// screen: a Work PC monitor ID, DisplayAll, or "" for nothing.
+type fullscreenAssignment struct {
+	Local  string `json:"local"`
+	Remote string `json:"remote"`
+}
+
+// defaultAssignments pairs this PC's monitors with the Work PC's: the main
+// with the main, then left to right; extra local monitors stay empty. With
+// one local monitor it shows what the window shows now.
+func defaultAssignments(locals, remotes []screenview.Display, current string) []fullscreenAssignment {
+	assignments := make([]fullscreenAssignment, len(locals))
+	for index, local := range locals {
+		assignments[index].Local = local.ID
+	}
+	if len(locals) == 0 {
+		return assignments
+	}
+	if len(locals) == 1 || len(remotes) < 2 {
+		if current == "" {
+			current = screenview.DisplayAll
+		}
+		assignments[0].Remote = current
+		return assignments
+	}
+	for index := range locals {
+		if index < len(remotes) {
+			assignments[index].Remote = remotes[index].ID
+		}
+	}
+	return assignments
+}
+
+// resolveAssignments applies saved choices to this PC's monitors now:
+// monitors without a saved choice, or whose saved Work PC monitor is gone,
+// get the default.
+func resolveAssignments(locals, remotes []screenview.Display, current string, saved []fullscreenAssignment) []fullscreenAssignment {
+	result := defaultAssignments(locals, remotes, current)
+	if len(saved) == 0 {
+		return result
+	}
+	known := func(id string) bool {
+		if id == "" || id == screenview.DisplayAll {
+			return true
+		}
+		for _, remote := range remotes {
+			if strings.EqualFold(remote.ID, id) {
+				return true
+			}
+		}
+		return false
+	}
+	for index := range result {
+		for _, choice := range saved {
+			if strings.EqualFold(choice.Local, result[index].Local) && known(choice.Remote) {
+				result[index].Remote = choice.Remote
+			}
+		}
+	}
+	return result
+}
+
+func (v *screenViewer) assignments() ([]screenview.Display, []screenview.Display, []fullscreenAssignment) {
+	locals := screenview.LocalDisplays()
+	remotes := v.workDisplays()
+	current := v.mainDisplay
+	if current == "" {
+		if client := v.liveClient(); client != nil && len(remotes) > 0 {
+			_, current = client.Displays()
+		}
+	}
+	return locals, remotes, resolveAssignments(locals, remotes, current, loadViewerMonitorMap(v.cfg.SelectedDestination))
+}
+
+func (v *screenViewer) toggleFullscreen() {
+	if v.mapped {
+		v.exitFullscreen()
+		return
+	}
+	v.enterFullscreen()
+}
+
+// enterFullscreen shows the Work PC's monitors full screen on this PC's
+// monitors as assigned, with the floating control bar.
+func (v *screenViewer) enterFullscreen() {
+	if v.split {
+		v.setSplit(false)
+	}
+	locals, _, assignments := v.assignments()
+	if len(locals) == 0 {
+		v.setStatus("Could not find this PC's monitors.")
+		return
+	}
+	v.mapped = true
+	needsAll := false
+	for _, assignment := range assignments {
+		if assignment.Remote != "" && assignment.Remote != v.sharedDisplay() {
+			needsAll = true
+		}
+	}
+	if needsAll {
+		v.shareAllForViews(v.liveClient())
+	}
+	title := v.mw.Title()
+	for index, assignment := range assignments {
+		if assignment.Remote == "" {
+			continue
+		}
+		local := locals[index]
+		bounds := walk.Rectangle{X: local.X, Y: local.Y, Width: local.Width, Height: local.Height}
+		view, err := v.openView(assignment.Remote, title, bounds, true)
+		if err != nil {
+			v.setStatus("Could not open full screen on " + local.Name + ": " + err.Error())
+			continue
+		}
+		v.views = append(v.views, view)
+	}
+	if len(v.views) == 0 {
+		v.mapped = false
+		v.restoreShareAfterViews()
+		v.setStatus("No monitor of this PC is set to show the Work PC. Choose some in Monitors….")
+		v.updateControlButtons()
+		return
+	}
+	win.ShowWindow(v.mw.Handle(), win.SW_HIDE)
+	v.openBar(v.views[0])
+	win.SetForegroundWindow(v.views[0].mw.Handle())
+	win.SetFocus(v.views[0].canvas.Handle())
+	v.updateControlButtons()
+}
+
+func (v *screenViewer) sharedDisplay() string {
+	if client := v.liveClient(); client != nil {
+		if _, shared := client.Displays(); shared != "" {
+			return shared
+		}
+	}
+	return screenview.DisplayAll
+}
+
+func (v *screenViewer) exitFullscreen() {
+	if !v.mapped {
+		return
+	}
+	v.mapped = false
+	v.closeBar()
+	v.closeViews()
+	win.ShowWindow(v.mw.Handle(), win.SW_SHOW)
+	v.activateWindow()
+	v.restoreShareAfterViews()
+	v.afterViewsChanged()
+}
+
+// showMonitorDialog lets the user choose what each of this PC's monitors
+// shows in full screen.
+func (v *screenViewer) showMonitorDialog() {
+	locals, remotes, assignments := v.assignments()
+	if len(locals) == 0 {
+		return
+	}
+	labels := []string{"Nothing", "All monitors"}
+	ids := []string{"", screenview.DisplayAll}
+	for _, remote := range remotes {
+		labels = append(labels, "Work PC "+screenview.DisplayLabel(remote))
+		ids = append(ids, remote.ID)
+	}
+	boxes := make([]*walk.ComboBox, len(locals))
+	rows := []Widget{}
+	for index, local := range locals {
+		current := 0
+		for choice, id := range ids {
+			if strings.EqualFold(id, assignments[index].Remote) {
+				current = choice
+			}
+		}
+		rows = append(rows,
+			Label{Text: "This PC's " + screenview.DisplayLabel(local)},
+			ComboBox{AssignTo: &boxes[index], Model: labels, CurrentIndex: current},
+		)
+	}
+	var dialog *walk.Dialog
+	var ok, cancel *walk.PushButton
+	owner := walk.Form(v.mw)
+	if v.mapped && len(v.views) > 0 {
+		owner = v.views[0].mw
+	}
+	result, err := Dialog{
+		AssignTo:      &dialog,
+		Title:         "Full-screen monitors",
+		Font:          uikit.BodyFont(),
+		DefaultButton: &ok,
+		CancelButton:  &cancel,
+		MinSize:       Size{Width: 420},
+		Layout:        VBox{},
+		Children: []Widget{
+			Label{Text: "Choose what each of this PC's monitors shows in full screen."},
+			Composite{Layout: Grid{Columns: 2, MarginsZero: true}, Children: rows},
+			Composite{
+				Layout: HBox{MarginsZero: true},
+				Children: []Widget{
+					HSpacer{},
+					PushButton{AssignTo: &ok, Text: "OK", OnClicked: func() { dialog.Accept() }},
+					PushButton{AssignTo: &cancel, Text: "Cancel", OnClicked: func() { dialog.Cancel() }},
+				},
+			},
+		},
+	}.Run(owner)
+	if err != nil || result != walk.DlgCmdOK {
+		return
+	}
+	chosen := make([]fullscreenAssignment, len(locals))
+	for index, local := range locals {
+		chosen[index].Local = local.ID
+		if choice := boxes[index].CurrentIndex(); choice >= 0 && choice < len(ids) {
+			chosen[index].Remote = ids[choice]
+		}
+	}
+	if err := saveViewerMonitorMap(v.cfg.SelectedDestination, chosen); err != nil {
+		v.setStatus("Could not save the monitor choices: " + err.Error())
+	}
+	if v.mapped {
+		// Show the new choice at once.
+		v.exitFullscreen()
+		v.enterFullscreen()
+	}
+}
+
+// floatingBar is the control bar in full screen: a small window that can be
+// dragged by its grip, starting at the top centre of the first full-screen
+// monitor.
+type floatingBar struct {
+	mw                                                   *walk.MainWindow
+	live, control, cad, clipSync, sound, mic, fullscreen *uikit.IconButton
+}
+
+func (v *screenViewer) openBar(owner *monitorView) {
+	bar := &floatingBar{}
+	tool := func(assign **uikit.IconButton, icon uikit.Icon, name, tooltip string, onClicked walk.EventHandler) Widget {
+		return uikit.ToolbarButton{AssignTo: assign, Icon: icon, Name: name, ToolTipText: tooltip, OnClicked: onClicked}
+	}
+	var grip *walk.Label
+	window := MainWindow{
+		AssignTo:   &bar.mw,
+		Title:      "DeskFerry controls",
+		Icon:       appIcon(),
+		Font:       uikit.BodyFont(),
+		Background: SolidColorBrush{Color: uikit.ColorDarkSurface},
+		Layout:     HBox{Margins: Margins{Left: uikit.Space4, Top: uikit.Space4, Right: uikit.Space8, Bottom: uikit.Space4}, Spacing: uikit.Space4},
+		Children: []Widget{
+			Label{
+				AssignTo:    &grip,
+				Text:        "⋮⋮",
+				Font:        Font{Family: "Segoe UI", PointSize: 12, Bold: true},
+				TextColor:   uikit.ColorDarkTextSecondary,
+				ToolTipText: "Drag to move the controls",
+				OnMouseDown: func(_, _ int, button walk.MouseButton) {
+					if button == walk.LeftButton {
+						win.ReleaseCapture()
+						win.SendMessage(bar.mw.Handle(), wmNCLButtonDown, htCaption, 0)
+					}
+				},
+			},
+			tool(&bar.live, uikit.IconStop, "Stop", "", v.toggleLive),
+			uikit.ToolbarDivider{},
+			tool(&bar.control, uikit.IconPointer, "Take control", "", v.toggleControl),
+			tool(&bar.cad, uikit.IconKeyboard, "Send Ctrl+Alt+Del", "", v.sendSAS),
+			tool(&bar.clipSync, uikit.IconClipboardSync, "Sync clipboard", "", v.toggleClipboardSync),
+			uikit.ToolbarDivider{},
+			tool(&bar.sound, uikit.IconSpeaker, "Sound", "", v.toggleSound),
+			tool(&bar.mic, uikit.IconMicrophoneOff, "Microphone", "", v.toggleMic),
+			uikit.ToolbarDivider{},
+			tool(nil, uikit.IconMonitors, "Monitors", toolbarTip("Monitors", "Choose what each of this PC's monitors shows in full screen.", ""), v.showMonitorDialog),
+			tool(nil, uikit.IconCamera, "Save PNG", toolbarTip("Save PNG", "Save the current screen as a PNG image.", ""), v.savePNG),
+			tool(&bar.fullscreen, uikit.IconFullScreenExit, "Exit full screen", "", v.toggleFullscreen),
+		},
+	}
+	if err := window.Create(); err != nil {
+		v.setStatus("Could not show the full-screen controls: " + err.Error())
+		return
+	}
+	hwnd := bar.mw.Handle()
+	setWindowLongPtrSVW.Call(uintptr(hwnd), int32ToUintptr(gwlStyle), wsPopup|wsBorder|wsClipChildren)
+	exStyle, _, _ := getWindowLongPtrSVW.Call(uintptr(hwnd), int32ToUintptr(gwlExStyle))
+	setWindowLongPtrSVW.Call(uintptr(hwnd), int32ToUintptr(gwlExStyle), exStyle|wsExToolWindow)
+	// Owned by the first full-screen window, so it stays above it.
+	setWindowLongPtrSVW.Call(uintptr(hwnd), int32ToUintptr(gwlpHwndParent), uintptr(owner.mw.Handle()))
+	dpi := int(win.GetDpiForWindow(hwnd))
+	if dpi <= 0 {
+		dpi = 96
+	}
+	scale := func(value int) int { return value * dpi / 96 }
+	buttons := 10
+	width := scale(20 + buttons*(uikit.ButtonHeight+uikit.Space4) + 3*(1+uikit.Space4) + uikit.Space4 + uikit.Space8 + 8)
+	height := scale(uikit.ButtonHeight + 2*uikit.Space4 + 2)
+	monitor := owner.mw.BoundsPixels()
+	x, y := barPosition(walk.Rectangle{X: monitor.X, Y: monitor.Y, Width: monitor.Width, Height: monitor.Height}, width, scale(12))
+	win.SetWindowPos(hwnd, win.HWND_TOP, int32(x), int32(y), int32(width), int32(height), swpFrameChanged)
+	bar.mw.Closing().Attach(func(_ *bool, reason walk.CloseReason) {
+		if v.bar == bar {
+			v.bar = nil
+			v.onUI(v.exitFullscreen)
+		}
+	})
+	v.bar = bar
+	bar.mw.Show()
+	v.updateControlButtons()
+}
+
+// barPosition places a bar width wide at the top centre of monitor, top
+// pixels below its top edge.
+func barPosition(monitor walk.Rectangle, width, top int) (int, int) {
+	return monitor.X + (monitor.Width-width)/2, monitor.Y + top
+}
+
+func (v *screenViewer) closeBar() {
+	bar := v.bar
+	v.bar = nil
+	if bar != nil && bar.mw != nil {
+		bar.mw.Close()
+	}
+}
+
+// focusCanvas gives the keyboard to the picture the user sees: the first
+// full-screen window in full screen, else the main window's.
+func (v *screenViewer) focusCanvas() {
+	if v.mapped && len(v.views) > 0 && v.views[0].canvas != nil {
+		win.SetFocus(v.views[0].canvas.Handle())
+		return
+	}
+	if v.canvas != nil {
+		_ = v.canvas.SetFocus()
+	}
+}

@@ -20,6 +20,8 @@
   <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 4v8M4 8h8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
   <symbol id="i-fit" viewBox="0 0 16 16"><path d="M2.5 6V3.5a1 1 0 0 1 1-1H6M10 2.5h2.5a1 1 0 0 1 1 1V6M13.5 10v2.5a1 1 0 0 1-1 1H10M6 13.5H3.5a1 1 0 0 1-1-1V10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></symbol>
   <symbol id="i-refresh" viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.6-3.7M13 2.8v2.7h-2.7" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-split" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="3" width="5.5" height="6" rx="1"/><rect x="9" y="3" width="5.5" height="6" rx="1"/><path d="M4.2 9v3M11.8 9v3M2.8 12h2.8M10.4 12h2.8"/></g></symbol>
+  <symbol id="i-monitors" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="2" width="7" height="5" rx="1"/><rect x="7.2" y="8.5" width="7" height="5" rx="1"/><path d="M4.3 9.5v3.5M3 11.8l1.3 1.3 1.3-1.3"/></g></symbol>
   <symbol id="i-full" viewBox="0 0 16 16"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-save" viewBox="0 0 16 16"><path d="M8 2.5v7.5M4.8 7l3.2 3.2L11.2 7M3 13h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-lock" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7"/></g></symbol>
@@ -31,6 +33,7 @@
 
 <header class="bar">
   <div class="toolbar" id="toolbar" role="toolbar" aria-label="Screen viewer controls">
+    <span class="grip" id="barGrip" title="Drag to move the controls" aria-hidden="true">⋮⋮</span>
     <div class="brand"><img src="static/icon.svg" alt=""><span class="lbl opt">Work screen</span></div>
 
     <button type="button" class="tbtn live" id="liveBtn" aria-pressed="false" aria-label="Live view" title="Start live viewing">
@@ -100,6 +103,8 @@
 
     <div class="seg" role="group" aria-label="View">
       <button type="button" id="refreshBtn" title="Redraw the whole screen" aria-label="Refresh screen"><svg class="ico" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+      <button type="button" id="splitBtn" title="Show each of the Work PC's monitors in a window of its own" aria-label="Split monitors" aria-pressed="false" disabled><svg class="ico" aria-hidden="true"><use href="#i-split"/></svg></button>
+      <button type="button" id="monitorsBtn" title="Choose what each of this Mac's screens shows in full screen" aria-label="Monitors"><svg class="ico" aria-hidden="true"><use href="#i-monitors"/></svg></button>
       <button type="button" id="fullBtn" title="Full screen" aria-label="Full screen" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-full"/></svg></button>
       <a id="save" class="btn" href="api/screen/frame.png" download="DeskFerry-Screenshot.png" title="Save the current frame as PNG" aria-label="Save PNG"><svg class="ico" aria-hidden="true"><use href="#i-save"/></svg><span class="lbl opt">Save PNG</span></a>
     </div>
@@ -117,6 +122,18 @@
   <strong>Read-only: the Work PC runs an older DeskFerry</strong><span>Update DeskFerry on the Work PC to control its mouse and keyboard.</span>
 </div>
 
+<div class="elsewhere-note" id="elsewhere"><span id="elsewhereNote"></span></div>
+<dialog id="monitorDialog" aria-labelledby="monitorTitle">
+  <form method="dialog">
+    <h2 id="monitorTitle">Full-screen monitors</h2>
+    <p id="monitorNote"></p>
+    <div id="monitorRows" class="monitor-rows"></div>
+    <div class="dialog-actions">
+      <button type="button" id="monitorCancel" class="tbtn">Cancel</button>
+      <button type="submit" id="monitorSave" class="tbtn primary">Save</button>
+    </div>
+  </form>
+</dialog>
 <main class="viewport" id="viewport">
   <div id="view" tabindex="0" role="application" aria-label="Work computer screen" aria-describedby="viewHelp">
     <div id="stage">
@@ -149,6 +166,7 @@
 </footer>
 
 <script src="static/audio_tiers.js"></script>
+<script src="static/monitors.js"></script>
 <script src="static/screen.js"></script>
 </body>
 </html>

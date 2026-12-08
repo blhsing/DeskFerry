@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -106,7 +107,7 @@ func runMacUI(ctx context.Context, initial config, openRDP bool) error {
 	}
 	go controller.statusLoop()
 
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := listenUI()
 	if err != nil {
 		return fmt.Errorf("open macOS Home UI: %w", err)
 	}
@@ -143,6 +144,8 @@ func (c *macUIController) handleUI(w http.ResponseWriter, r *http.Request) {
 		serveUIPage(w, "index.html")
 	case r.Method == http.MethodGet && r.URL.Path == "/screen":
 		serveUIPage(w, "screen.html")
+	case r.Method == http.MethodGet && r.URL.Path == "/monitor":
+		serveUIPage(w, "monitor.html")
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/static/"):
 		serveUIStatic(w, r, strings.TrimPrefix(r.URL.Path, "/static/"))
 	case r.Method == http.MethodGet && r.URL.Path == "/api/settings":
@@ -534,4 +537,35 @@ func writeJSON(w http.ResponseWriter, value any) {
 
 func logUI(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, format+"\n", args...)
+}
+
+// listenUI opens the control panel's port on loopback: the port used last
+// time when it is free, so the pages keep their origin, and with it what the
+// browser remembers for them (the viewer's settings, its window-placement
+// permission); else a new port, remembered for next time.
+func listenUI() (net.Listener, error) {
+	path := ""
+	if dir, err := configDir(); err == nil {
+		path = filepath.Join(dir, "ui-port")
+	}
+	if path != "" {
+		if data, err := os.ReadFile(path); err == nil {
+			if port, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && port > 1024 && port < 65536 {
+				if listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port))); err == nil {
+					return listener, nil
+				}
+			}
+		}
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	if path != "" {
+		if _, port, splitErr := net.SplitHostPort(listener.Addr().String()); splitErr == nil {
+			_ = os.MkdirAll(filepath.Dir(path), 0o700)
+			_ = os.WriteFile(path, []byte(port), 0o600)
+		}
+	}
+	return listener, nil
 }

@@ -4,8 +4,10 @@ package homewindows
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"time"
 
 	"deskferry/internal/screenview"
@@ -16,14 +18,44 @@ import (
 // dialClipboard opens the clipboard channel's relay connection for a
 // session. It gives up quickly: an older relay without the "clipboard"
 // service answers with an error rather than an echo.
+//
+// The 30 seconds bound only the connecting: the connection lives as long as
+// the context it was opened with, so that context stays alive until the
+// connection is closed (cancelling it closed the channel at once).
 func (v *screenViewer) dialClipboard(ctx context.Context) (io.ReadWriteCloser, error) {
-	dialCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	conn, _, err := dialRelayService(dialCtx, v.cfg, tunnel.ServiceClipboard)
+	return dialClipboardChannel(ctx, func(dialCtx context.Context) (net.Conn, error) {
+		conn, _, err := dialRelayService(dialCtx, v.cfg, tunnel.ServiceClipboard)
+		return conn, err
+	}, 30*time.Second)
+}
+
+// dialClipboardChannel connects with dial, giving up after timeout, and ties
+// the connection's context to the connection: it ends when it is closed.
+func dialClipboardChannel(ctx context.Context, dial func(context.Context) (net.Conn, error), timeout time.Duration) (io.ReadWriteCloser, error) {
+	dialCtx, cancel := context.WithCancel(ctx)
+	timer := time.AfterFunc(timeout, cancel)
+	conn, err := dial(dialCtx)
+	if !timer.Stop() && err == nil {
+		_ = conn.Close()
+		err = errors.New("timed out connecting to the clipboard service")
+	}
 	if err != nil {
+		cancel()
 		return nil, fmt.Errorf("the relay could not open the clipboard channel (it may need updating): %w", err)
 	}
-	return conn, nil
+	return &closeCancels{Conn: conn, cancel: cancel}, nil
+}
+
+// closeCancels ends a connection's context when the connection is closed.
+type closeCancels struct {
+	net.Conn
+	cancel context.CancelFunc
+}
+
+func (c *closeCancels) Close() error {
+	err := c.Conn.Close()
+	c.cancel()
+	return err
 }
 
 // onClipboardEvent shows clipboard sync's progress and results.

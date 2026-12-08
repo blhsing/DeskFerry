@@ -1,0 +1,86 @@
+//go:build windows
+
+package homewindows
+
+import (
+	"image"
+	"testing"
+
+	"github.com/lxn/walk"
+
+	"deskferry/internal/screenview"
+)
+
+var (
+	workTwo = []screenview.Display{
+		{ID: "W1", Name: "Display 1", X: 0, Y: 0, Width: 2880, Height: 1800, Primary: true},
+		{ID: "W2", Name: "Display 2", X: 1, Y: -2160, Width: 3840, Height: 2160},
+	}
+	localTwo = []screenview.Display{
+		{ID: "L1", Name: "Display 1", Width: 1920, Height: 1080, Primary: true},
+		{ID: "L2", Name: "Display 2", X: 1920, Width: 1920, Height: 1080},
+	}
+)
+
+func TestDisplayFrameRectPlacesEachMonitor(t *testing.T) {
+	frame := image.Rect(0, 0, 3841, 3960) // both monitors' bounding box
+	if got := displayFrameRect(workTwo, screenview.DisplayAll, "W1", frame); got != image.Rect(0, 2160, 2880, 3960) {
+		t.Fatalf("W1 = %v", got)
+	}
+	if got := displayFrameRect(workTwo, screenview.DisplayAll, "w2", frame); got != image.Rect(1, 0, 3841, 2160) {
+		t.Fatalf("W2 = %v", got)
+	}
+	// Sharing one monitor: the frame is that monitor.
+	if got := displayFrameRect(workTwo, "W2", "W1", image.Rect(0, 0, 3840, 2160)); got != image.Rect(0, 0, 3840, 2160) {
+		t.Fatalf("one shared = %v", got)
+	}
+}
+
+func TestMapToFrameAndFit(t *testing.T) {
+	source := image.Rect(0, 2160, 2880, 3960)
+	dst := fitRect(source.Size(), 1920, 1080) // letterboxed
+	if dst != image.Rect(96, 0, 1824, 1080) {
+		t.Fatalf("fit = %v", dst)
+	}
+	if x, y := mapToFrame(96, 0, source, dst); x != 0 || y != 2160 {
+		t.Fatalf("top-left = %d,%d", x, y)
+	}
+	if x, y := mapToFrame(1823, 1079, source, dst); x != 2878 || y != 3958 {
+		t.Fatalf("bottom-right = %d,%d", x, y)
+	}
+	// The black bars map to the picture's edge.
+	if x, _ := mapToFrame(10, 500, source, dst); x != 0 {
+		t.Fatalf("left bar = %d", x)
+	}
+}
+
+func TestFullscreenAssignments(t *testing.T) {
+	got := defaultAssignments(localTwo, workTwo, "")
+	if got[0].Remote != "W1" || got[1].Remote != "W2" {
+		t.Fatalf("pairs = %+v", got)
+	}
+	// One local monitor shows what the window shows.
+	if got := defaultAssignments(localTwo[:1], workTwo, "W2"); got[0].Remote != "W2" {
+		t.Fatalf("one local = %+v", got)
+	}
+	if got := defaultAssignments(localTwo, nil, ""); got[0].Remote != screenview.DisplayAll || got[1].Remote != "" {
+		t.Fatalf("older Work PC = %+v", got)
+	}
+	// Saved choices apply; a gone Work PC monitor falls back to the default.
+	saved := []fullscreenAssignment{{Local: "L1", Remote: "W2"}, {Local: "L2", Remote: "W9"}}
+	got = resolveAssignments(localTwo, workTwo, "", saved)
+	if got[0].Remote != "W2" || got[1].Remote != "W2" {
+		t.Fatalf("resolved = %+v", got)
+	}
+	saved = []fullscreenAssignment{{Local: "L2", Remote: ""}}
+	if got := resolveAssignments(localTwo, workTwo, "", saved); got[0].Remote != "W1" || got[1].Remote != "" {
+		t.Fatalf("nothing on L2 = %+v", got)
+	}
+}
+
+func TestBarStartsAtTopCentre(t *testing.T) {
+	x, y := barPosition(walk.Rectangle{X: 1920, Y: 0, Width: 1920, Height: 1080}, 500, 12)
+	if x != 1920+710 || y != 12 {
+		t.Fatalf("bar at %d,%d", x, y)
+	}
+}

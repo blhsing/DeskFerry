@@ -24,6 +24,26 @@ type viewerSettings struct {
 	// Display is the shared Work PC monitor per destination; missing means
 	// every monitor.
 	Display map[string]string `json:"display,omitempty"`
+	// MonitorMap is, per destination, what each of this PC's monitors shows
+	// in full screen.
+	MonitorMap map[string][]fullscreenAssignment `json:"monitor_map,omitempty"`
+}
+
+func loadViewerMonitorMap(destination string) []fullscreenAssignment {
+	return loadViewerSettings().MonitorMap[strings.ToLower(destination)]
+}
+
+func saveViewerMonitorMap(destination string, assignments []fullscreenAssignment) error {
+	path, err := viewerSettingsPath()
+	if err != nil {
+		return err
+	}
+	settings := loadViewerSettings()
+	if settings.MonitorMap == nil {
+		settings.MonitorMap = map[string][]fullscreenAssignment{}
+	}
+	settings.MonitorMap[strings.ToLower(destination)] = assignments
+	return writeViewerSettings(path, settings)
 }
 
 // loadViewerDisplay returns the destination's display choice.

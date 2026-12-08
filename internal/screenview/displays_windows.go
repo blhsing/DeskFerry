@@ -97,3 +97,8 @@ func virtualScreen() image.Rectangle {
 	x, y := metric(smXVirtual), metric(smYVirtual)
 	return image.Rect(x, y, x+metric(smCXVirtual), y+metric(smCYVirtual))
 }
+
+// LocalDisplays lists this PC's monitors, as enumerateDisplays does for a
+// Work PC: physical pixels for a per-monitor DPI aware program, the main one
+// first, then left to right.
+func LocalDisplays() []Display { return enumerateDisplays() }

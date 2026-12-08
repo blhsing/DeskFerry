@@ -68,6 +68,33 @@ body {
 .spacer { flex: 1; min-width: 4px; }
 .ico { width: 16px; height: 16px; flex: none; }
 
+/* Split windows and full screen across screens (monitors.js) */
+.grip { display: none; padding: 0 6px; font-size: 16px; color: var(--text-secondary); cursor: grab; user-select: none; touch-action: none; flex: none; }
+body.fs .grip { display: inline-block; }
+body.fs .bar {
+  position: fixed; z-index: 30; max-width: calc(100vw - 24px);
+  border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow-pop);
+}
+body.fs .statusbar, body.fs .strip { display: none !important; }
+.elsewhere-note { display: none; }
+body.elsewhere .elsewhere-note {
+  display: flex; flex: 1; align-items: center; justify-content: center; padding: 24px;
+  background: var(--viewport); color: #C2C9D6; font-size: 14px; text-align: center;
+}
+body.elsewhere .viewport { position: absolute; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }
+dialog#monitorDialog {
+  max-width: 520px; width: calc(100vw - 48px); padding: 20px 24px;
+  background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow-pop);
+}
+dialog#monitorDialog::backdrop { background: rgba(16, 24, 40, .45); }
+dialog#monitorDialog h2 { margin: 0 0 8px; font-size: 16px; }
+dialog#monitorDialog p { margin: 0 0 16px; color: var(--text-secondary); font-size: 13px; }
+.monitor-rows { display: grid; gap: 10px; margin-bottom: 20px; }
+.monitor-row { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 12px; font-size: 13px; }
+.monitor-row select { font: inherit; font-size: 13px; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border-strong); background: var(--surface); color: var(--text); }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.tbtn.primary { background: var(--primary); border-color: var(--primary); color: var(--primary-on); }
+
 /* Toolbar */
 .bar { flex: none; padding: 6px 12px; background: var(--surface); border-bottom: 1px solid var(--border); position: relative; z-index: 10; }
 .toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; white-space: nowrap; }

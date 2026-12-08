@@ -27,6 +27,8 @@ type toolbarState struct {
 	sound          bool
 	mic            bool
 	fullscreen     bool
+	split          bool
+	monitors       int // the Work PC's monitors this session can show apart
 }
 
 // toolbarButton is how one toolbar button looks in a state.
@@ -40,7 +42,7 @@ type toolbarButton struct {
 
 // toolbarButtons is the look of every state-dependent toolbar button.
 type toolbarButtons struct {
-	live, control, cad, clipboardSync, sound, mic, fullscreen toolbarButton
+	live, control, cad, clipboardSync, sound, mic, fullscreen, split toolbarButton
 }
 
 const (
@@ -163,10 +165,18 @@ func (s toolbarState) buttons() toolbarButtons {
 		view.mic.icon = uikit.IconMicrophone
 	}
 
-	view.fullscreen = toolbarButton{icon: uikit.IconFullScreen, name: "Full screen", tip: toolbarTip("Full screen", "", ""), enabled: true}
+	view.fullscreen = toolbarButton{icon: uikit.IconFullScreen, name: "Full screen", enabled: true,
+		tip: toolbarTip("Full screen", "Show the Work PC full screen on this PC's monitors, as chosen in Monitors. Esc or the floating bar ends it.", "")}
 	if s.fullscreen {
 		view.fullscreen = toolbarButton{icon: uikit.IconFullScreenExit, name: "Exit full screen", tip: toolbarTip("Exit full screen", "", ""), enabled: true, checked: true}
 	}
+
+	reason = s.liveUnavailable()
+	if reason == "" && s.monitors < 2 {
+		reason = "the Work PC shows one monitor (or runs an older DeskFerry)."
+	}
+	view.split = toolbarButton{icon: uikit.IconSplit, name: "Split monitors", enabled: reason == "" && !s.fullscreen, checked: s.split,
+		tip: toolbarTip("Split monitors: "+onOff(s.split), "Show each of the Work PC's monitors in a window of its own.", reason)}
 	return view
 }
 
@@ -183,7 +193,9 @@ func (v *screenViewer) toolbarState() toolbarState {
 		clipboardSync:  v.clipboardSyncOn(),
 		sound:          v.soundOn(),
 		mic:            v.micOn(),
-		fullscreen:     v.mw != nil && v.mw.Fullscreen(),
+		fullscreen:     v.mapped,
+		split:          v.split,
+		monitors:       len(v.workDisplays()),
 	}
 	if client != nil {
 		state.connected = true
@@ -214,6 +226,7 @@ func (v *screenViewer) showToolbar(view toolbarButtons) {
 		{v.soundButton, view.sound},
 		{v.micButton, view.mic},
 		{v.fullButton, view.fullscreen},
+		{v.splitButton, view.split},
 	} {
 		if item.button == nil {
 			continue
@@ -223,6 +236,25 @@ func (v *screenViewer) showToolbar(view toolbarButtons) {
 		item.button.SetChecked(item.look.checked)
 		item.button.SetEnabled(item.look.enabled)
 		_ = item.button.SetToolTipText(item.look.tip)
+	}
+	// The floating bar in full screen shows the same state.
+	if bar := v.bar; bar != nil {
+		for _, item := range []struct {
+			button *uikit.IconButton
+			look   toolbarButton
+		}{
+			{bar.live, view.live}, {bar.control, view.control}, {bar.cad, view.cad}, {bar.clipSync, view.clipboardSync},
+			{bar.sound, view.sound}, {bar.mic, view.mic}, {bar.fullscreen, view.fullscreen},
+		} {
+			if item.button == nil {
+				continue
+			}
+			item.button.SetIcon(item.look.icon)
+			item.button.SetName(item.look.name)
+			item.button.SetChecked(item.look.checked)
+			item.button.SetEnabled(item.look.enabled)
+			_ = item.button.SetToolTipText(item.look.tip)
+		}
 	}
 }
 

@@ -29,7 +29,7 @@ func TestDisplayAreaAndIDs(t *testing.T) {
 			t.Fatalf("%q = %q, want all", id, got)
 		}
 	}
-	if got := DisplayLabel(displays[0]); got != "Display 1 (main) 1920×1080" {
+	if got := DisplayLabel(displays[0]); got != "Display 1 1920×1080" {
 		t.Fatalf("label %q", got)
 	}
 }

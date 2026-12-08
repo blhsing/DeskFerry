@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>DeskFerry</title>
+<link rel="icon" href="static/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="static/monitor.css">
+</head>
+<body>
+<canvas id="canvas"></canvas>
+<button type="button" id="fillHint" class="fill-hint">Click to fill this screen</button>
+<div class="float-bar" id="floatBar" role="toolbar" aria-label="DeskFerry controls" hidden>
+  <span class="grip" id="floatGrip" title="Drag to move the controls" aria-hidden="true">⋮⋮</span>
+  <button type="button" data-act="control" title="Take or release control (Ctrl+Alt+Shift+C)">Control</button>
+  <button type="button" data-act="sas" title="Send Ctrl+Alt+Del to the Work PC">Ctrl+Alt+Del</button>
+  <button type="button" data-act="clip" title="Sync the clipboard while in control">Clipboard</button>
+  <button type="button" data-act="sound" title="Play the Work PC's sound">Sound</button>
+  <button type="button" data-act="mic" title="Send this Mac's microphone while in control">Mic</button>
+  <button type="button" data-act="monitors" title="Choose what each screen shows">Monitors</button>
+  <button type="button" data-act="exit" title="Exit full screen (Esc)">Exit</button>
+</div>
+<script src="static/monitors.js"></script>
+<script>DeskFerryMonitors.initMonitorView(document, window);</script>
+</body>
+</html>

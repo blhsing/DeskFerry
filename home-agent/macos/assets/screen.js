@@ -416,6 +416,8 @@ function initViewer() {
 
   // View.
   let zoom = 0, shownScale = 1, gestureBase = 1, drag = null, keyboardLocked = false;
+  // monitors shows the Work PC's monitors in windows of their own (monitors.js).
+  let monitors = null;
 
   // Input.
   const held = new Map();          // KeyboardEvent.code -> resolved key that is down on the Work PC
@@ -705,6 +707,7 @@ function initViewer() {
         lastLossless = end.lossless;
         framesShown++;
         if (!hasFrame || resized) { hasFrame = true; screenBox.hidden = false; applyZoom(); render(); }
+        if (monitors) monitors.notify();
       }
       for (const image of images) if (image && image.close) image.close();
     }
@@ -739,6 +742,7 @@ function initViewer() {
         output: picture => {
           if (videoRect && decoder === videoDecoder) {
             ctx.drawImage(picture, 0, 0, videoRect.w, videoRect.h, videoRect.x, videoRect.y, videoRect.w, videoRect.h);
+            if (monitors) monitors.notify();
           }
           picture.close();
         },
@@ -1012,8 +1016,10 @@ function initViewer() {
       }));
       displaySelect.dataset.options = signature;
     }
-    displaySelect.disabled = displays.length < 2;
-    if (!displays.length) return;
+    // While monitors are shown in windows of their own, every monitor is shared.
+    const elsewhere = !!(monitors && monitors.isElsewhere());
+    displaySelect.disabled = displays.length < 2 || elsewhere;
+    if (!displays.length || elsewhere) return;
     const want = savedDisplay();
     const known = want === 'all' || displays.some(d => d.id === want);
     const shown = (state && state.display) || 'all';
@@ -1289,13 +1295,24 @@ function initViewer() {
   else window.addEventListener('resize', applyZoom);
 
   function fullscreenElement() { return document.fullscreenElement || document.webkitFullscreenElement || null; }
-  async function toggleFullscreen() {
-    try {
-      if (fullscreenElement()) await (document.exitFullscreen || document.webkitExitFullscreen).call(document);
-      else { const root = document.documentElement; await (root.requestFullscreen || root.webkitRequestFullscreen).call(root); }
-    } catch (error) { notice('Full screen is not available in this window.', 'warning'); }
+  async function enterFullscreen() {
+    try { const root = document.documentElement; await (root.requestFullscreen || root.webkitRequestFullscreen).call(root); }
+    catch (error) { notice('Full screen is not available in this window.', 'warning'); }
   }
-  function onFullscreenChange() { $('fullBtn').setAttribute('aria-pressed', fullscreenElement() ? 'true' : 'false'); updateKeyboardLock(); }
+  async function exitFullscreen() {
+    try { if (fullscreenElement()) await (document.exitFullscreen || document.webkitExitFullscreen).call(document); } catch (error) { /* already left */ }
+  }
+  // Full screen goes through monitors.js: across this Mac's screens when it
+  // can, else this page with a floating bar.
+  async function toggleFullscreen() {
+    if (monitors) { await monitors.toggleFullscreen(); return; }
+    if (fullscreenElement()) await exitFullscreen(); else await enterFullscreen();
+  }
+  function onFullscreenChange() {
+    $('fullBtn').setAttribute('aria-pressed', fullscreenElement() ? 'true' : 'false');
+    if (monitors) monitors.setPlainFullscreen(!!fullscreenElement());
+    updateKeyboardLock();
+  }
   document.addEventListener('fullscreenchange', onFullscreenChange);
   document.addEventListener('webkitfullscreenchange', onFullscreenChange);
 
@@ -1775,6 +1792,7 @@ function initViewer() {
     renderCursor();
     updatePannable();
     updateKeyboardLock();
+    if (monitors) monitors.stateChanged(look());
   }
 
   // ------------------------------------------------------------- toolbar
@@ -1829,6 +1847,50 @@ function initViewer() {
     localKbps = bytesIn * 8 / 1000; bytesIn = 0;
     renderStats();
   }, 1000);
+
+  // The viewer page's interface for monitor windows (monitors.js).
+  function displaysWithGeometry() {
+    return state && Array.isArray(state.displays) ? state.displays.filter(d => d && Number(d.width) > 0 && Number(d.height) > 0) : [];
+  }
+  function buttonLook(id) {
+    const button = $(id);
+    return button ? { pressed: button.getAttribute('aria-pressed') === 'true', enabled: !button.disabled && button.getAttribute('aria-disabled') !== 'true', title: button.title } : { pressed: false, enabled: false };
+  }
+  function look() {
+    return { control: buttonLook('controlBtn'), sas: buttonLook('sasBtn'), clip: buttonLook('clipSyncBtn'), sound: buttonLook('soundBtn'), mic: buttonLook('micBtn'), monitors: { enabled: true }, exit: { enabled: true } };
+  }
+  const viewerApi = {
+    canvas: () => canvas,
+    displays: displaysWithGeometry,
+    shared: () => (state && state.display) || 'all',
+    destination: () => String((state && state.destination) || ''),
+    setDisplay: id => sendDisplay(id),
+    monitorRect: id => Monitors.monitorFrameRect(displaysWithGeometry(), (state && state.display) || 'all', id, canvas.width, canvas.height),
+    isControlling,
+    sendInput: events => { if (isControlling()) sendInput(events); },
+    keyDown: event => forwardKeyDown(event),
+    keyUp: event => forwardKeyUp(event),
+    releaseAll: () => { if (isControlling()) releaseAll(); },
+    toggleControl: () => setControl(!control.want),
+    sendSAS: () => $('sasBtn').click(),
+    toggleClipboardSync: () => $('clipSyncBtn').click(),
+    toggleSound: () => $('soundBtn').click(),
+    toggleMic: () => $('micBtn').click(),
+    showMonitors: () => { window.focus(); monitors.showDialog(); },
+    exitMonitors: () => monitors.exitMapped(),
+    viewClosed: id => monitors.viewClosed(id),
+    look,
+    notice,
+    render,
+    fullscreenElement,
+    enterFullscreen,
+    exitFullscreen,
+  };
+  const Monitors = window.DeskFerryMonitors;
+  monitors = Monitors ? Monitors.createMonitorManager(viewerApi, document, window) : null;
+  window.DeskFerryViewer = viewerApi;
+  $('splitBtn').addEventListener('click', () => { if (monitors) monitors.toggleSplit(); });
+  $('monitorsBtn').addEventListener('click', () => { if (monitors) monitors.showDialog(); });
 
   render();
   connect();

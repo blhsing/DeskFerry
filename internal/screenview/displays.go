@@ -66,14 +66,9 @@ func normalizeDisplayID(displays []Display, id string) string {
 	return DisplayAll
 }
 
-// DisplayLabel names a monitor for people, such as "Display 2 (main)
-// 2560×1440".
+// DisplayLabel names a monitor for people, such as "Display 2 2560×1440".
 func DisplayLabel(display Display) string {
-	label := display.Name
-	if display.Primary {
-		label += " (main)"
-	}
-	return label + " " + itoa(display.Width) + "×" + itoa(display.Height)
+	return display.Name + " " + itoa(display.Width) + "×" + itoa(display.Height)
 }
 
 func itoa(value int) string {

@@ -232,6 +232,17 @@ func activeInteractiveUserToken() (windows.Token, uint32, error) {
 		}
 	}
 	for _, sessionID := range disconnectedCandidates {
+		// Never take a session back from Remote Desktop: while someone
+		// signs in over RDP, their session is briefly disconnected, and
+		// reattaching it to the console ended the RDP sign-in.
+		if enumerateErr == nil {
+			disconnectedFor, known := sessionDisconnectedFor(sessionID)
+			if reason := reattachBlocked(unsafe.Slice(sessionInfo, int(sessionCount)), sessionID, disconnectedFor, known); reason != "" {
+				log.Printf("not reattaching disconnected Windows session=%d: %s", sessionID, reason)
+				failures = append(failures, fmt.Errorf("the Windows session is %s; DeskFerry leaves it alone, so try again once Remote Desktop is closed", reason))
+				continue
+			}
+		}
 		var token windows.Token
 		if err := windows.WTSQueryUserToken(sessionID, &token); err != nil {
 			failures = append(failures, fmt.Errorf("query disconnected user token for Windows session %d: %w", sessionID, err))
@@ -297,6 +308,73 @@ func windowsSessionState(sessionID uint32) (uint32, bool, error) {
 		}
 	}
 	return 0, false, nil
+}
+
+// reattachMinDisconnected is how long a session must have been disconnected
+// before DeskFerry reattaches it to the console: a Remote Desktop sign-in
+// disconnects it for a moment before taking it over.
+const reattachMinDisconnected = 60 * time.Second
+
+// reattachBlocked says why a disconnected session must not be reattached to
+// the console, or "": another session is connecting or connected over
+// Remote Desktop, or this one was disconnected too recently (or when is
+// unknown).
+func reattachBlocked(sessions []windows.WTS_SESSION_INFO, target uint32, disconnectedFor time.Duration, known bool) string {
+	for _, session := range sessions {
+		if session.SessionID == target || session.SessionID == 0 || session.SessionID >= 65536 {
+			continue
+		}
+		switch session.State {
+		case windows.WTSActive, windows.WTSConnected, windows.WTSConnectQuery, windows.WTSShadow:
+			return fmt.Sprintf("in use over Remote Desktop (session %d is connecting or connected)", session.SessionID)
+		}
+	}
+	if !known {
+		return "disconnected at an unknown time"
+	}
+	if disconnectedFor < reattachMinDisconnected {
+		return fmt.Sprintf("disconnected only %s ago (a Remote Desktop sign-in may be taking it over)", disconnectedFor.Round(time.Second))
+	}
+	return ""
+}
+
+type wtsInfo struct {
+	State                   uint32
+	SessionID               uint32
+	IncomingBytes           uint32
+	OutgoingBytes           uint32
+	IncomingFrames          uint32
+	OutgoingFrames          uint32
+	IncomingCompressedBytes uint32
+	OutgoingCompressedBytes uint32
+	WinStationName          [32]uint16
+	Domain                  [17]uint16
+	UserName                [21]uint16
+	ConnectTime             int64
+	DisconnectTime          int64
+	LastInputTime           int64
+	LogonTime               int64
+	CurrentTime             int64
+}
+
+var procWTSQuerySessionInformationW = windows.NewLazySystemDLL("wtsapi32.dll").NewProc("WTSQuerySessionInformationW")
+
+// sessionDisconnectedFor says how long ago a session was disconnected, by
+// the session's own clock.
+func sessionDisconnectedFor(sessionID uint32) (time.Duration, bool) {
+	const wtsSessionInfo = 24
+	var buffer *wtsInfo
+	var size uint32
+	ok, _, _ := procWTSQuerySessionInformationW.Call(0, uintptr(sessionID), wtsSessionInfo, uintptr(unsafe.Pointer(&buffer)), uintptr(unsafe.Pointer(&size)))
+	if ok == 0 || buffer == nil {
+		return 0, false
+	}
+	defer windows.WTSFreeMemory(uintptr(unsafe.Pointer(buffer)))
+	if uintptr(size) < unsafe.Sizeof(wtsInfo{}) || buffer.DisconnectTime == 0 || buffer.CurrentTime < buffer.DisconnectTime {
+		return 0, false
+	}
+	// FILETIME counts 100-nanosecond intervals.
+	return time.Duration(buffer.CurrentTime-buffer.DisconnectTime) * 100, true
 }
 
 func orderedActiveSessionIDs(consoleSessionID uint32, sessions []windows.WTS_SESSION_INFO) []uint32 {

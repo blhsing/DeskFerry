@@ -59,6 +59,18 @@ type screenViewer struct {
 	displayKey string
 	audioPin   string // sound quality: "Adaptive" or a tier name
 	minFPS     int
+	// Several monitors (screen_monitors.go): mainDisplay is the Work PC
+	// monitor the main window shows ("" for the whole picture), views are
+	// the other monitor windows, split and mapped say whether they are split
+	// windows or full screen across this PC's monitors, and bar is the
+	// floating control bar in full screen.
+	mainDisplay  string
+	views        []*monitorView
+	split        bool
+	mapped       bool
+	bar          *floatingBar
+	splitButton  *uikit.IconButton
+	restoreShare string // the shared display to go back to after split or full screen
 
 	mu                   sync.Mutex
 	cancel               context.CancelFunc
@@ -69,6 +81,7 @@ type screenViewer struct {
 	startupSized         bool
 	renderWidth          int
 	renderHeight         int
+	renderSource         image.Rectangle
 	gestureStartDistance uint64
 	gestureStartZoom     float64
 	panActive            bool
@@ -340,6 +353,8 @@ func (v *screenViewer) createWindow(title string) error {
 						OnEditingFinished:     v.applySoundQuality,
 					},
 					gap(),
+					tool(&v.splitButton, uikit.IconSplit, "Split monitors", "", v.toggleSplit),
+					tool(nil, uikit.IconMonitors, "Monitors", toolbarTip("Monitors", "Choose what each of this PC's monitors shows in full screen.", ""), v.showMonitorDialog),
 					tool(&v.fullButton, uikit.IconFullScreen, "Full screen", "", v.toggleFullscreen),
 					tool(nil, uikit.IconCamera, "Save PNG", toolbarTip("Save PNG", "Save the current screen as a PNG image.", ""), v.savePNG),
 					HSpacer{},
@@ -403,6 +418,8 @@ func (v *screenViewer) createWindow(title string) error {
 	v.updateControlButtons()
 	go v.inputSender()
 	v.mw.Closing().Attach(func(_ *bool, _ walk.CloseReason) {
+		v.closeBar()
+		v.closeViews()
 		v.mu.Lock()
 		v.closed = true
 		cancel := v.cancel
@@ -733,6 +750,7 @@ func (v *screenViewer) onFrame(update screenview.FrameUpdate) {
 		if v.canvas != nil {
 			win.InvalidateRect(v.canvas.Handle(), nil, false)
 		}
+		v.invalidateViews()
 	})
 }
 
@@ -768,6 +786,7 @@ func (v *screenViewer) onCursor(cursor screenview.CursorState) {
 		if v.canvas != nil && !v.controlling.Load() {
 			win.InvalidateRect(v.canvas.Handle(), nil, false)
 		}
+		v.invalidateViews()
 	})
 }
 
@@ -848,7 +867,7 @@ func (v *screenViewer) setControlling(enable bool) {
 		v.onUI(func() {
 			v.installKeyboardHook()
 			if v.canvas != nil {
-				_ = v.canvas.SetFocus()
+				v.focusCanvas()
 			}
 			v.updateControlButtons()
 		})
@@ -923,45 +942,59 @@ func (v *screenViewer) sendSAS() {
 	}()
 }
 
-// canvasToFrame maps canvas client pixels to Work framebuffer pixels.
-func (v *screenViewer) canvasToFrame(x, y int) (int, int) {
-	v.frameMu.Lock()
-	width, height := v.frameWidth, v.frameHeight
-	v.frameMu.Unlock()
-	if v.renderWidth <= 0 || v.renderHeight <= 0 || width <= 0 || height <= 0 {
+// canvasToFrame maps client pixels of a canvas (the main window's or a
+// monitor window's) to Work framebuffer pixels.
+func (v *screenViewer) canvasToFrame(hwnd win.HWND, x, y int) (int, int) {
+	source, dst := v.canvasMapping(hwnd)
+	return mapToFrame(x, y, source, dst)
+}
+
+// canvasMapping is the frame area a canvas shows and where it draws it.
+func (v *screenViewer) canvasMapping(hwnd win.HWND) (image.Rectangle, image.Rectangle) {
+	if view := v.viewFor(hwnd); view != nil {
+		return view.mapping()
+	}
+	return v.mainSource(), image.Rect(0, 0, v.renderWidth, v.renderHeight)
+}
+
+// mapToFrame maps a point drawn in dst to the frame pixel of source there,
+// clamped to source.
+func mapToFrame(x, y int, source, dst image.Rectangle) (int, int) {
+	if source.Empty() || dst.Empty() {
 		return 0, 0
 	}
-	fx := int(math.Floor(float64(x) * float64(width) / float64(v.renderWidth)))
-	fy := int(math.Floor(float64(y) * float64(height) / float64(v.renderHeight)))
-	return max(0, min(width-1, fx)), max(0, min(height-1, fy))
+	fx := source.Min.X + int(math.Floor(float64(x-dst.Min.X)*float64(source.Dx())/float64(dst.Dx())))
+	fy := source.Min.Y + int(math.Floor(float64(y-dst.Min.Y)*float64(source.Dy())/float64(dst.Dy())))
+	return max(source.Min.X, min(source.Max.X-1, fx)), max(source.Min.Y, min(source.Max.Y-1, fy))
 }
 
 func pointFromLParam(lParam uintptr) (int, int) {
 	return int(int16(uint16(lParam))), int(int16(uint16(lParam >> 16)))
 }
 
-func (v *screenViewer) mouseEvent(kind string, lParam uintptr) screenview.InputEvent {
-	x, y := v.canvasToFrame(pointFromLParam(lParam))
+func (v *screenViewer) mouseEvent(hwnd win.HWND, kind string, lParam uintptr) screenview.InputEvent {
+	px, py := pointFromLParam(lParam)
+	x, y := v.canvasToFrame(hwnd, px, py)
 	return screenview.InputEvent{T: kind, X: screenview.At(x), Y: screenview.At(y)}
 }
 
 // handleControlMessage forwards mouse input on the canvas while controlling.
 func (v *screenViewer) handleControlMessage(hwnd win.HWND, msg uint32, wParam, lParam uintptr) (bool, uintptr) {
 	button := func(name string, down bool) {
-		event := v.mouseEvent("button", lParam)
+		event := v.mouseEvent(hwnd, "button", lParam)
 		event.B, event.Down = name, down
 		v.flushMove()
 		v.queueInput(event)
 		if down {
 			win.SetCapture(hwnd)
-			_ = v.canvas.SetFocus()
+			win.SetFocus(hwnd)
 		} else if wParam&(win.MK_LBUTTON|win.MK_RBUTTON|win.MK_MBUTTON|0x20|0x40) == 0 {
 			win.ReleaseCapture()
 		}
 	}
 	switch msg {
 	case win.WM_MOUSEMOVE:
-		event := v.mouseEvent("move", lParam)
+		event := v.mouseEvent(hwnd, "move", lParam)
 		if time.Since(v.lastMove) >= moveInterval {
 			v.lastMove = time.Now()
 			v.pendingMove = nil
@@ -1003,7 +1036,7 @@ func (v *screenViewer) handleControlMessage(hwnd win.HWND, msg uint32, wParam, l
 		// Wheel messages carry screen coordinates.
 		point := win.POINT{X: int32(int16(uint16(lParam))), Y: int32(int16(uint16(lParam >> 16)))}
 		win.ScreenToClient(hwnd, &point)
-		x, y := v.canvasToFrame(int(point.X), int(point.Y))
+		x, y := v.canvasToFrame(hwnd, int(point.X), int(point.Y))
 		event := screenview.InputEvent{T: "wheel", X: screenview.At(x), Y: screenview.At(y)}
 		if msg == win.WM_MOUSEWHEEL {
 			event.DY = delta
@@ -1096,7 +1129,7 @@ func screenKeyboardHook(code int, wParam, lParam uintptr) uintptr {
 	case 0x10, 0xA0, 0xA1:
 		hookModifiers.shift = !up
 	}
-	if win.GetFocus() != v.canvas.Handle() || info.Flags&llkhfInjected != 0 {
+	if !v.ownsCanvas(win.GetFocus()) || info.Flags&llkhfInjected != 0 {
 		result, _, _ := callNextHookScreen.Call(0, uintptr(code), wParam, lParam)
 		return result
 	}
@@ -1366,7 +1399,8 @@ func (v *screenViewer) effectiveZoom() float64 {
 	if zoom > 0 {
 		return zoom
 	}
-	width, height := v.frameSize()
+	source := v.mainSource()
+	width, height := source.Dx(), source.Dy()
 	if width == 0 || v.viewport == nil {
 		return 1
 	}
@@ -1381,7 +1415,8 @@ func (v *screenViewer) layoutScreen() {
 	if v.viewport == nil || v.canvas == nil {
 		return
 	}
-	sourceWidth, sourceHeight := v.frameSize()
+	source := v.mainSource()
+	sourceWidth, sourceHeight := source.Dx(), source.Dy()
 	if sourceWidth == 0 {
 		return
 	}
@@ -1398,12 +1433,13 @@ func (v *screenViewer) layoutScreen() {
 	}
 	width := max(1, int(math.Round(float64(sourceWidth)*zoom)))
 	height := max(1, int(math.Round(float64(sourceHeight)*zoom)))
-	if width == v.renderWidth && height == v.renderHeight {
+	if width == v.renderWidth && height == v.renderHeight && source == v.renderSource {
 		if autoFit {
 			v.setScreenPan(0, 0)
 		}
 		return
 	}
+	v.renderSource = source
 	v.renderWidth = width
 	v.renderHeight = height
 	size := walk.Size{Width: width, Height: height}
@@ -1422,29 +1458,42 @@ func (v *screenViewer) paintScreen(canvas *walk.Canvas, _ walk.Rectangle) error 
 	}
 	bounds := v.canvas.ClientBoundsPixels()
 	hdc := canvas.HDC()
+	source := v.mainSource()
 	v.frameMu.Lock()
 	defer v.frameMu.Unlock()
-	if v.frameDIB == 0 || v.frameWidth == 0 {
+	if v.frameDIB == 0 || v.frameWidth == 0 || source.Empty() {
 		return nil
 	}
+	v.paintFrameLocked(hdc, source, image.Rect(0, 0, bounds.Width, bounds.Height))
+	return nil
+}
+
+// paintFrameLocked draws source (frame pixels) into dst (client pixels) of
+// hdc, with the Work PC's pointer while not controlling. frameMu is held.
+func (v *screenViewer) paintFrameLocked(hdc win.HDC, source, dst image.Rectangle) {
+	if v.frameDIB == 0 || source.Empty() || dst.Empty() {
+		return
+	}
+	bounds := walk.Rectangle{X: dst.Min.X, Y: dst.Min.Y, Width: dst.Dx(), Height: dst.Dy()}
 	// walk's paint DC does not accept StretchDIBits, so stretch the DIB
 	// section from a memory DC instead.
 	frameDC := win.CreateCompatibleDC(hdc)
 	if frameDC == 0 {
-		return nil
+		return
 	}
 	previousBitmap := win.SelectObject(frameDC, win.HGDIOBJ(v.frameDIB))
 	setStretchModeScreen.Call(uintptr(hdc), halftone)
 	setBrushOrgScreen.Call(uintptr(hdc), 0, 0, 0)
-	win.StretchBlt(hdc, 0, 0, int32(bounds.Width), int32(bounds.Height), frameDC, 0, 0, int32(v.frameWidth), int32(v.frameHeight), win.SRCCOPY)
+	win.StretchBlt(hdc, int32(bounds.X), int32(bounds.Y), int32(bounds.Width), int32(bounds.Height), frameDC,
+		int32(source.Min.X), int32(source.Min.Y), int32(source.Dx()), int32(source.Dy()), win.SRCCOPY)
 	win.SelectObject(frameDC, previousBitmap)
 	win.DeleteDC(frameDC)
 	if !v.controlling.Load() && v.cursor.Visible && v.cursorBitmap != 0 && v.cursor.Shape != nil {
-		scaleX := float64(bounds.Width) / float64(v.frameWidth)
-		scaleY := float64(bounds.Height) / float64(v.frameHeight)
+		scaleX := float64(bounds.Width) / float64(source.Dx())
+		scaleY := float64(bounds.Height) / float64(source.Dy())
 		shape := v.cursor.Shape.Bounds()
-		x := int(float64(v.cursor.X-v.cursor.HotX) * scaleX)
-		y := int(float64(v.cursor.Y-v.cursor.HotY) * scaleY)
+		x := bounds.X + int(float64(v.cursor.X-source.Min.X-v.cursor.HotX)*scaleX)
+		y := bounds.Y + int(float64(v.cursor.Y-source.Min.Y-v.cursor.HotY)*scaleY)
 		width := max(1, int(float64(shape.Dx())*math.Max(scaleX, 0.5)))
 		height := max(1, int(float64(shape.Dy())*math.Max(scaleY, 0.5)))
 		memoryDC := win.CreateCompatibleDC(hdc)
@@ -1457,7 +1506,6 @@ func (v *screenViewer) paintScreen(canvas *walk.Canvas, _ walk.Rectangle) error 
 			win.DeleteDC(memoryDC)
 		}
 	}
-	return nil
 }
 
 // updateCursorResources builds the overlay bitmap and the local cursor for a
@@ -1662,12 +1710,6 @@ func screenViewerStartupBounds(frameWidth, frameHeight int, window, viewport, wo
 		Width:  desiredWidth,
 		Height: desiredHeight,
 	}, false
-}
-
-func (v *screenViewer) toggleFullscreen() {
-	_ = v.mw.SetFullscreen(!v.mw.Fullscreen())
-	v.relayoutAtWindowSize()
-	v.updateControlButtons()
 }
 
 // relayoutAtWindowSize makes walk lay the window out at its actual size.

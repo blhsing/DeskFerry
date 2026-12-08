@@ -1,0 +1,52 @@
+//go:build windows
+
+package workservice
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/windows"
+)
+
+func TestReattachWaitsForRemoteDesktop(t *testing.T) {
+	sessions := func(states ...uint32) []windows.WTS_SESSION_INFO {
+		list := []windows.WTS_SESSION_INFO{{SessionID: 0, State: windows.WTSDisconnected}, {SessionID: 2, State: windows.WTSDisconnected}, {SessionID: 65536, State: windows.WTSListen}}
+		for i, state := range states {
+			list = append(list, windows.WTS_SESSION_INFO{SessionID: uint32(3 + i), State: state})
+		}
+		return list
+	}
+	// Left disconnected for a while with nothing else going on: reattach.
+	if reason := reattachBlocked(sessions(), 2, 5*time.Minute, true); reason != "" {
+		t.Fatalf("blocked: %s", reason)
+	}
+	// An RDP sign-in in progress (session 3 connecting or signed in).
+	for _, state := range []uint32{windows.WTSConnectQuery, windows.WTSConnected, windows.WTSActive} {
+		if reason := reattachBlocked(sessions(state), 2, 5*time.Minute, true); !strings.Contains(reason, "Remote Desktop") {
+			t.Fatalf("state %d: %q", state, reason)
+		}
+	}
+	// Just disconnected, or when is unknown: wait.
+	if reason := reattachBlocked(sessions(), 2, 12*time.Second, true); !strings.Contains(reason, "12s") {
+		t.Fatalf("recent: %q", reason)
+	}
+	if reason := reattachBlocked(sessions(), 2, 0, false); reason == "" {
+		t.Fatal("unknown disconnect time allowed")
+	}
+}
+
+// TestSessionDisconnectedForReads checks the WTSINFO layout against this
+// PC's own session.
+func TestSessionDisconnectedForReads(t *testing.T) {
+	id := windows.WTSGetActiveConsoleSessionId()
+	if id == 0xffffffff {
+		t.Skip("no console session")
+	}
+	since, known := sessionDisconnectedFor(id)
+	t.Logf("console session %d: disconnected %v ago (known %t)", id, since, known)
+	if known && (since < 0 || since > 365*24*time.Hour) {
+		t.Fatalf("implausible disconnect time %v", since)
+	}
+}

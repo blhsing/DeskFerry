@@ -1,0 +1,19 @@
+// Checks the pure helpers of assets/monitors.js; run by assetcheck.TestMonitorHelpers.
+const M = require(process.argv[2]);
+const assert = require('assert');
+const work = [{ id: 'W1', x: 0, y: 0, width: 2880, height: 1800, primary: true }, { id: 'W2', x: 1, y: -2160, width: 3840, height: 2160 }];
+assert.deepStrictEqual(M.monitorFrameRect(work, 'all', 'W1', 3841, 3960), { x: 0, y: 2160, w: 2880, h: 1800 });
+assert.deepStrictEqual(M.monitorFrameRect(work, 'all', 'w2', 3841, 3960), { x: 1, y: 0, w: 3840, h: 2160 });
+assert.deepStrictEqual(M.monitorFrameRect(work, 'W2', 'W1', 3840, 2160), { x: 0, y: 0, w: 3840, h: 2160 });
+const dst = M.fitRect(2880, 1800, 1920, 1080);
+assert.deepStrictEqual(dst, { x: 96, y: 0, w: 1728, h: 1080 });
+assert.deepStrictEqual(M.mapToMonitor(96, 0, dst, { x: 0, y: 2160, w: 2880, h: 1800 }), { x: 0, y: 2160 });
+assert.deepStrictEqual(M.mapToMonitor(10, 500, dst, { x: 0, y: 2160, w: 2880, h: 1800 }).x, 0);
+const screens = M.orderedScreens([{ label: 'Side', left: 1920, top: 0, width: 1920, height: 1080 }, { label: 'Built-in', left: 0, top: 0, width: 1512, height: 982, isPrimary: true }]);
+assert.strictEqual(screens[0].label, 'Built-in');
+assert.deepStrictEqual(M.defaultScreenMap(screens, work, 'all'), ['W1', 'W2']);
+assert.deepStrictEqual(M.defaultScreenMap(screens.slice(0, 1), work, 'W2'), ['W2']);
+const saved = { [M.screenKey(screens[1])]: '', [M.screenKey(screens[0])]: 'W9' };
+assert.deepStrictEqual(M.resolveScreenMap(screens, work, 'all', saved), ['W1', '']);
+assert.deepStrictEqual(M.barStart(1920, 400, 12), { x: 760, y: 12 });
+console.log('monitors.js helpers ok');

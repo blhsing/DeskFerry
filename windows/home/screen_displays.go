@@ -50,8 +50,9 @@ func (v *screenViewer) showDisplays(displays []screenview.Display, shared string
 			}
 		}
 		uikit.FitComboBox(v.displayBox, widest)
-		v.displayBox.SetEnabled(len(displays) > 1)
 	}
+	// While monitors are shown apart, the session shares all of them.
+	v.displayBox.SetEnabled(len(displays) > 1 && !v.split && !v.mapped)
 	for index, id := range v.displayIDs {
 		if strings.EqualFold(id, shared) {
 			_ = v.displayBox.SetCurrentIndex(index)
