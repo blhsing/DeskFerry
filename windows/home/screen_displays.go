@@ -35,11 +35,17 @@ func (v *screenViewer) showDisplays(displays []screenview.Display, shared string
 	if v.displayBox == nil {
 		return
 	}
+	// The session refreshes this every second; touching the list while it is
+	// open closes it under the pointer, so wait until it is closed.
+	if v.displayBox.SendMessage(cbGetDroppedState, 0, 0) != 0 {
+		return
+	}
 	key, _ := json.Marshal(displays)
 	labels, ids := displayChoices(displays)
 	v.zoomControlUpdating = true
 	defer func() { v.zoomControlUpdating = false }()
-	if string(key) != v.displayKey {
+	changed := string(key) != v.displayKey
+	if changed {
 		v.displayKey = string(key)
 		v.displayIDs = ids
 		_ = v.displayBox.SetModel(labels)
@@ -52,13 +58,23 @@ func (v *screenViewer) showDisplays(displays []screenview.Display, shared string
 		uikit.FitComboBox(v.displayBox, widest)
 	}
 	// While monitors are shown apart, the session shares all of them.
-	v.displayBox.SetEnabled(len(displays) > 1 && !v.split && !v.mapped)
+	if enabled := len(displays) > 1 && !v.split && !v.mapped; changed || enabled != v.displayEnabled {
+		v.displayEnabled = enabled
+		v.displayBox.SetEnabled(enabled)
+	}
+	if !changed && strings.EqualFold(shared, v.displayShared) {
+		return
+	}
+	v.displayShared = shared
 	for index, id := range v.displayIDs {
 		if strings.EqualFold(id, shared) {
 			_ = v.displayBox.SetCurrentIndex(index)
 		}
 	}
 }
+
+// cbGetDroppedState asks a combo box whether its list is open.
+const cbGetDroppedState = 0x0157
 
 // applyDisplaySelection remembers the chosen monitor and tells the Work PC.
 func (v *screenViewer) applyDisplaySelection() {

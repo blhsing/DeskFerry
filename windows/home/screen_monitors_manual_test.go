@@ -111,6 +111,11 @@ func TestManualSplitAndFullscreen(t *testing.T) {
 			viewer.exitFullscreen()
 			_ = saveViewerDisplay(viewer.cfg.SelectedDestination, chosenBefore)
 		}},
+		{2 * time.Second, func() { checkDisplayListStaysOpen(t, viewer) }},
+		{4 * time.Second, func() {
+			win.SendMessage(viewer.displayBox.Handle(), cbShowDropDown, 0, 0)
+			checkMonitorDialog(t, viewer)
+		}},
 		{2 * time.Second, func() { viewer.mw.Close() }},
 	}
 	var at time.Duration
@@ -177,4 +182,71 @@ func dragBar(t *testing.T, viewer *screenViewer) {
 			}
 		})
 	}()
+}
+
+const cbShowDropDown = 0x014F
+
+// checkDisplayListStaysOpen opens the Display list; it must still be open
+// after the session's once-a-second refreshes (closed by the next step).
+func checkDisplayListStaysOpen(t *testing.T, viewer *screenViewer) {
+	viewer.activateWindow()
+	viewer.displayBox.SetFocus()
+	win.SendMessage(viewer.displayBox.Handle(), cbShowDropDown, 1, 0)
+	go func() {
+		start := time.Now()
+		for _, at := range []time.Duration{100 * time.Millisecond, 600 * time.Millisecond, 1600 * time.Millisecond, 3500 * time.Millisecond} {
+			time.Sleep(at - time.Since(start))
+			open := make(chan bool)
+			viewer.mw.Synchronize(func() { open <- viewer.displayBox.SendMessage(cbGetDroppedState, 0, 0) != 0 })
+			if !<-open {
+				t.Errorf("the Display list closed on its own within %v", at)
+				return
+			}
+		}
+		t.Log("the Display list stayed open")
+	}()
+}
+
+// checkMonitorDialog chooses the Work PC monitors in reverse in the Monitors
+// dialog, checks they were saved and are shown again when it reopens, then
+// puts the saved choices back.
+func checkMonitorDialog(t *testing.T, viewer *screenViewer) {
+	destination := viewer.cfg.SelectedDestination
+	original := loadViewerMonitorMap(destination)
+	defer func() {
+		monitorDialogStarted = nil
+		_ = saveViewerMonitorMap(destination, original)
+	}()
+	remotes := viewer.workDisplays()
+	if len(remotes) < 2 {
+		t.Log("the Monitors dialog check needs two Work PC monitors")
+		return
+	}
+	// Choices are Nothing, All monitors, then the Work PC monitors.
+	want := []int{3, 2}
+	monitorDialogStarted = func(boxes []*walk.ComboBox, ok *walk.PushButton) {
+		for index, box := range boxes {
+			if index < len(want) {
+				_ = box.SetCurrentIndex(want[index])
+			}
+		}
+		win.PostMessage(ok.Handle(), win.BM_CLICK, 0, 0)
+	}
+	viewer.showMonitorDialog()
+	saved := loadViewerMonitorMap(destination)
+	t.Logf("saved monitor map: %+v", saved)
+	if len(saved) < 2 || saved[0].Remote != remotes[1].ID || saved[1].Remote != remotes[0].ID {
+		t.Errorf("the Monitors choices were not saved: %+v", saved)
+	}
+	var shown []int
+	monitorDialogStarted = func(boxes []*walk.ComboBox, ok *walk.PushButton) {
+		for _, box := range boxes {
+			shown = append(shown, box.CurrentIndex())
+		}
+		win.PostMessage(ok.Handle(), win.BM_CLICK, 0, 0)
+	}
+	viewer.showMonitorDialog()
+	if len(shown) < 2 || shown[0] != want[0] || shown[1] != want[1] {
+		t.Errorf("the reopened dialog shows %v, want %v", shown, want)
+	}
 }

@@ -381,7 +381,9 @@ func defaultAssignments(locals, remotes []screenview.Display, current string) []
 // get the default.
 func resolveAssignments(locals, remotes []screenview.Display, current string, saved []fullscreenAssignment) []fullscreenAssignment {
 	result := defaultAssignments(locals, remotes, current)
-	if len(saved) == 0 {
+	if showsNothing(saved) {
+		// A map that shows nothing anywhere is unusable (0.21.0 and 0.21.1
+		// saved one on every OK of the Monitors dialog); use the default.
 		return result
 	}
 	known := func(id string) bool {
@@ -403,6 +405,16 @@ func resolveAssignments(locals, remotes []screenview.Display, current string, sa
 		}
 	}
 	return result
+}
+
+// showsNothing reports that no monitor in assignments shows the Work PC.
+func showsNothing(assignments []fullscreenAssignment) bool {
+	for _, assignment := range assignments {
+		if assignment.Remote != "" {
+			return false
+		}
+	}
+	return true
 }
 
 func (v *screenViewer) assignments() ([]screenview.Display, []screenview.Display, []fullscreenAssignment) {
@@ -536,6 +548,9 @@ func (v *screenViewer) exitFullscreen() {
 	v.afterViewsChanged()
 }
 
+// monitorDialogStarted lets the manual test drive the Monitors dialog.
+var monitorDialogStarted func(boxes []*walk.ComboBox, ok *walk.PushButton)
+
 // showMonitorDialog lets the user choose what each of this PC's monitors
 // shows in full screen.
 func (v *screenViewer) showMonitorDialog() {
@@ -563,13 +578,14 @@ func (v *screenViewer) showMonitorDialog() {
 			ComboBox{AssignTo: &boxes[index], Model: labels, CurrentIndex: current},
 		)
 	}
+	chosen := make([]fullscreenAssignment, len(locals))
 	var dialog *walk.Dialog
 	var ok, cancel *walk.PushButton
 	owner := walk.Form(v.mw)
 	if v.mapped && len(v.views) > 0 {
 		owner = v.views[0].mw
 	}
-	result, err := Dialog{
+	err := Dialog{
 		AssignTo:      &dialog,
 		Title:         "Full-screen monitors",
 		Font:          uikit.BodyFont(),
@@ -584,21 +600,30 @@ func (v *screenViewer) showMonitorDialog() {
 				Layout: HBox{MarginsZero: true},
 				Children: []Widget{
 					HSpacer{},
-					PushButton{AssignTo: &ok, Text: "OK", OnClicked: func() { dialog.Accept() }},
+					// Read the choices before the dialog closes: closing
+					// destroys its lists, which then all read as Nothing.
+					PushButton{AssignTo: &ok, Text: "OK", OnClicked: func() {
+						for index, local := range locals {
+							chosen[index].Local = local.ID
+							if choice := boxes[index].CurrentIndex(); choice >= 0 && choice < len(ids) {
+								chosen[index].Remote = ids[choice]
+							}
+						}
+						dialog.Accept()
+					}},
 					PushButton{AssignTo: &cancel, Text: "Cancel", OnClicked: func() { dialog.Cancel() }},
 				},
 			},
 		},
-	}.Run(owner)
-	if err != nil || result != walk.DlgCmdOK {
+	}.Create(owner)
+	if err != nil {
 		return
 	}
-	chosen := make([]fullscreenAssignment, len(locals))
-	for index, local := range locals {
-		chosen[index].Local = local.ID
-		if choice := boxes[index].CurrentIndex(); choice >= 0 && choice < len(ids) {
-			chosen[index].Remote = ids[choice]
-		}
+	if monitorDialogStarted != nil {
+		dialog.Starting().Attach(func() { monitorDialogStarted(boxes, ok) })
+	}
+	if dialog.Run() != walk.DlgCmdOK {
+		return
 	}
 	if err := saveViewerMonitorMap(v.cfg.SelectedDestination, chosen); err != nil {
 		v.setStatus("Could not save the monitor choices: " + err.Error())

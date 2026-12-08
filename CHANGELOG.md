@@ -1,5 +1,10 @@
 # Release Notes
 
+## 0.21.2 - 2026-12-08
+
+- Fix full screen and the Monitors choices in the Windows Screen Viewer. The Monitors dialog read its choices after closing, when its lists were already gone, so every OK saved "Nothing" for every monitor; full screen with All monitors then had nowhere to show the Work PC and did nothing. The dialog now saves what you choose, and a saved map that shows nothing on any monitor (as 0.21.0 and 0.21.1 saved) counts as not set, so full screen goes back to the default: the Work PC's main monitor on this PC's main monitor, then in order.
+- Keep the Display list open in the Windows Screen Viewer. The viewer refreshed the frame-rate figures and the Display list every second, which closed any open list in the toolbar; both now wait while a list is open.
+
 ## 0.21.1 - 2026-12-08
 
 - Paste images from the Android keyboard onto the Work PC. While you are in control, the screen viewer's typing field now accepts images from keyboards (Gboard's clipboard, for example: PNG, JPEG, GIF and WebP) instead of the keyboard saying "DeskFerry Home does not support image pasting here": the image goes to the Work PC's clipboard as a picture over the clipboard channel, and once it is there the viewer presses Ctrl+V, so it lands where you are typing. Without control or a clipboard channel, the viewer says why. Images copied in other Android apps were already synced; only the Android app changes.

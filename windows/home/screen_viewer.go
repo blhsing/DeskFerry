@@ -57,8 +57,12 @@ type screenViewer struct {
 	displayBox *walk.ComboBox
 	displayIDs []string
 	displayKey string
-	audioPin   string // sound quality: "Adaptive" or a tier name
-	minFPS     int
+	// displayShared and displayEnabled are what the list last showed, so
+	// the periodic refresh touches it only when something changed.
+	displayShared  string
+	displayEnabled bool
+	audioPin       string // sound quality: "Adaptive" or a tier name
+	minFPS         int
 	// Several monitors (screen_monitors.go): mainDisplay is the Work PC
 	// monitor the main window shows ("" for the whole picture), views are
 	// the other monitor windows, split and mapped say whether they are split
@@ -694,7 +698,23 @@ func (v *screenViewer) updateStats(client *screenview.LiveClient, now time.Time)
 	if tier := client.Status().AudioTier; tier != "" && v.soundOn() {
 		text += " · sound " + tier
 	}
-	v.onUI(func() { _ = v.stats.SetText(text) })
+	v.onUI(func() {
+		// A new width lays the window out again, which closes an open list
+		// under the pointer; the next update shows the figures.
+		if !v.listOpen() {
+			_ = v.stats.SetText(text)
+		}
+	})
+}
+
+// listOpen reports that one of the toolbar's lists is open.
+func (v *screenViewer) listOpen() bool {
+	for _, box := range []*walk.ComboBox{v.zoomBox, v.minFPSBox, v.qualityBox, v.displayBox} {
+		if box != nil && box.SendMessage(cbGetDroppedState, 0, 0) != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // onFrame copies the dirty rectangles into the GDI buffer.

@@ -72,9 +72,15 @@ func TestFullscreenAssignments(t *testing.T) {
 	if got[0].Remote != "W2" || got[1].Remote != "W2" {
 		t.Fatalf("resolved = %+v", got)
 	}
-	saved = []fullscreenAssignment{{Local: "L2", Remote: ""}}
+	saved = []fullscreenAssignment{{Local: "L1", Remote: "W1"}, {Local: "L2", Remote: ""}}
 	if got := resolveAssignments(localTwo, workTwo, "", saved); got[0].Remote != "W1" || got[1].Remote != "" {
 		t.Fatalf("nothing on L2 = %+v", got)
+	}
+	// A map showing nothing anywhere, as 0.21.0 and 0.21.1 saved, means the
+	// default: main on main, then in order.
+	saved = []fullscreenAssignment{{Local: "L1", Remote: ""}, {Local: "L2", Remote: ""}}
+	if got := resolveAssignments(localTwo, workTwo, "", saved); got[0].Remote != "W1" || got[1].Remote != "W2" {
+		t.Fatalf("all nothing = %+v", got)
 	}
 }
 
