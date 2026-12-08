@@ -48,7 +48,9 @@ type LiveHost interface {
 
 // SessionState is shown on the Work PC's sharing banner.
 type SessionState struct {
-	ClientName    string
+	ClientName string
+	// ClientUser is the viewing person's name, when their viewer sent it.
+	ClientUser    string
 	ClientKind    string
 	ControlActive bool
 	// MicActive says the remote side is supplying this PC's microphone.
@@ -68,6 +70,9 @@ type LiveServerOptions struct {
 	OnState func(SessionState)
 	// Control receives banner requests: false stops control for the session.
 	Control <-chan bool
+	// StopSharing is closed when the person at the Work PC stops sharing; the
+	// viewer is told, so it does not reconnect, and the session ends.
+	StopSharing <-chan struct{}
 	// VideoEncoder opens an H.264 encoder; nil disables video.
 	VideoEncoder VideoEncoderFactory
 	// Audio opens the Work PC's sound; nil disables audio.
@@ -234,6 +239,9 @@ func ServeLive(ctx context.Context, rw io.ReadWriter, request Request, opts Live
 	case err = <-loopErr:
 	case <-ctx.Done():
 		err = ctx.Err()
+	case <-opts.StopSharing:
+		server.sendEnded(EndedStoppedAtWorkPC)
+		err = nil
 	}
 	cancel()
 	server.stopAudio()
@@ -251,6 +259,7 @@ func (s *liveServer) notifyState(ended bool) {
 	}
 	s.opts.OnState(SessionState{
 		ClientName:    s.request.Name,
+		ClientUser:    s.request.User,
 		ClientKind:    s.request.Client,
 		ControlActive: s.controlActive.Load(),
 		MicActive:     !ended && s.micActive(),
@@ -426,6 +435,18 @@ func (s *liveServer) reply(id uint64, result any, err error) {
 		}
 	}
 	s.sendJSON(message)
+}
+
+// sendEnded tells the viewer why the session is ending, waiting briefly for
+// the message to leave so it arrives before the connection closes.
+func (s *liveServer) sendEnded(reason string) {
+	data, err := json.Marshal(Message{Type: "ended", Reason: reason})
+	if err != nil {
+		return
+	}
+	if !s.outbox.sendAndWait(recJSON, data, 2*time.Second) {
+		s.logf("screen session end notice was not delivered")
+	}
 }
 
 func (s *liveServer) sendJSON(value any) {

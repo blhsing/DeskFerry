@@ -753,6 +753,12 @@ public class ScreenViewerActivity extends Activity {
         }, delay);
     }
 
+    /** Why the Work PC ended a session, from the reason in its "ended" message. */
+    static String endedText(String reason) {
+        if ("stopped_at_work_pc".equals(reason)) return "the person at the Work PC stopped sharing the screen";
+        return "the Work PC ended the screen session (" + reason + ")";
+    }
+
     /** The wait before reconnect attempt n (from 0): 2, 4, 8, 16, then 30 seconds. */
     static long screenReconnectDelayMs(int attempt) {
         if (attempt >= 4) return 30_000;
@@ -1581,6 +1587,15 @@ public class ScreenViewerActivity extends Activity {
                 JSONObject result = message.optJSONObject("result");
                 handler.onReply(message.optBoolean("ok"), result == null ? new JSONObject() : result, message.optString("error"));
             }
+        } else if ("ended".equals(type)) {
+            // The Work PC ended the session on purpose (its user stopped
+            // sharing): stop instead of reconnecting.
+            String text = endedText(message.optString("reason"));
+            Log.i(LOG_TAG, "screen session ended: " + text);
+            stopLive(false);
+            phase = Phase.STOPPED;
+            updateControls();
+            showStatus("Stopped: " + text + ". Tap Start to view it again.", Ui.Tone.NEUTRAL, "Stopped");
         } else if ("status".equals(type)) {
             controlAllowed = message.optBoolean("control_allowed", controlAllowed);
             boolean active = message.optBoolean("control_active", controlActive);

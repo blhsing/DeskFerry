@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"runtime"
+	"sync"
 	"time"
 	"unsafe"
 
@@ -316,6 +317,11 @@ func RunCaptureHelper(opts HelperOptions) error {
 		}
 	}
 	control := make(chan bool, 1)
+	// Stop sharing tells a live viewer before the session ends, so it does
+	// not reconnect; the legacy stream, and a session that cannot say so in
+	// time, are simply cancelled.
+	stopSharing := make(chan struct{})
+	var stopOnce sync.Once
 	bannerDone := make(chan struct{})
 	if opts.RunBanner != nil {
 		go func() {
@@ -328,8 +334,11 @@ func RunCaptureHelper(opts HelperOptions) error {
 					}
 				},
 				func() {
-					log.Printf("screen sharing stopped from the Work PC banner")
-					cancel()
+					stopOnce.Do(func() {
+						log.Printf("screen sharing stopped from the Work PC banner")
+						close(stopSharing)
+						time.AfterFunc(5*time.Second, cancel)
+					})
 				})
 		}()
 	} else {
@@ -359,13 +368,29 @@ func RunCaptureHelper(opts HelperOptions) error {
 			Host:           host,
 			OnState:        publish,
 			Control:        control,
+			StopSharing:    stopSharing,
 			VideoEncoder:   mediaFoundationEncoder,
 			Audio:          WindowsAudioSource,
 			Mic:            mic,
 		})
 	}
-	publish(SessionState{ClientName: request.Name, ClientKind: request.Client})
-	return runLegacyCaptureHelper(ctx, request)
+	publish(SessionState{ClientName: request.Name, ClientUser: request.User, ClientKind: request.Client})
+	legacyCtx, legacyCancel := context.WithCancel(ctx)
+	defer legacyCancel()
+	go func() {
+		select {
+		case <-stopSharing:
+			legacyCancel()
+		case <-legacyCtx.Done():
+		}
+	}()
+	err = runLegacyCaptureHelper(legacyCtx, request)
+	select {
+	case <-stopSharing:
+		return nil
+	default:
+		return err
+	}
 }
 
 func runLegacyCaptureHelper(ctx context.Context, request Request) error {

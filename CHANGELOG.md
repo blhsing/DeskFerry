@@ -1,5 +1,11 @@
 # Release Notes
 
+## 0.17.0 - 2026-12-08
+
+- Keep a screen session stopped when the person at the Work PC selects Stop sharing on the banner. The Work PC used to close the session as if the connection had dropped, so the viewer reconnected two seconds later and the banner came back. The Work PC now tells the viewer that its user stopped sharing (a new `ended` message) before it closes; the Windows, macOS and Android viewers then stop, say who stopped the session, and wait for their user to select Start. An AI agent connected through `-agent-mcp` or `-agent-json` no longer reconnects either: its later actions fail with `stopped_at_work_pc` until the agent is restarted. Viewers still reconnect after a dropped connection. Both sides need 0.17.0: older viewers still reconnect.
+- Name the viewing person on the Work PC's sharing banner, for example "邢本立 on blhsing-px13 can use your mouse and keyboard", instead of "A person". The Windows and macOS viewers send the full name the OS registers for the signed-in user (the account name when none is set) in a new `user` field of the screen request; the banner still says "A person" for viewers that send no name, such as Android and older versions.
+- Stop logging a Stop sharing from the banner as "screen capture helper failed: context canceled"; it is a normal end.
+
 ## 0.16.0 - 2026-12-07
 
 - Stream the Work PC's sound to the screen viewers. The Work PC captures what it plays (WASAPI loopback of the default output), encodes it as AAC-LC at 48 kHz stereo, and sends it inside the encrypted live session (record `0x14`, feature `audio`). The Windows viewer plays it on the default output and has a Sound on/off button; the macOS Home page and the Android Home app have the same control. Sound is on by default and costs about 128 kbit/s.

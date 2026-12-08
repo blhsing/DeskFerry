@@ -15,6 +15,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"time"
 
 	"deskferry/internal/tunnel"
 )
@@ -265,6 +266,7 @@ func (c *recordConn) WriteRecord(recordType byte, payload []byte) error {
 type outgoingRecord struct {
 	recordType byte
 	payload    []byte
+	written    chan struct{} // closed once written, when not nil
 }
 
 // recordQueue writes records from its own goroutine, so read loops never
@@ -297,6 +299,9 @@ func newRecordQueue(conn *recordConn) *recordQueue {
 				})
 				return
 			}
+			if record.written != nil {
+				close(record.written)
+			}
 		}
 	}()
 	return queue
@@ -323,6 +328,33 @@ func (q *recordQueue) send(recordType byte, payload []byte) bool {
 	case <-q.failed:
 		return false
 	case <-q.stopped:
+		return false
+	}
+}
+
+// sendAndWait queues a record behind those already queued and waits up to
+// timeout for it to be written; it reports whether it was.
+func (q *recordQueue) sendAndWait(recordType byte, payload []byte, timeout time.Duration) bool {
+	written := make(chan struct{})
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case q.records <- outgoingRecord{recordType: recordType, payload: payload, written: written}:
+	case <-q.failed:
+		return false
+	case <-q.stopped:
+		return false
+	case <-timer.C:
+		return false
+	}
+	select {
+	case <-written:
+		return true
+	case <-q.failed:
+		return false
+	case <-q.stopped:
+		return false
+	case <-timer.C:
 		return false
 	}
 }

@@ -143,12 +143,36 @@ type Status struct {
 }
 
 // Message is a Work-to-client JSON message.
+// EndedStoppedAtWorkPC is the reason in the "ended" message sent when the
+// person at the Work PC stops sharing from the banner.
+const EndedStoppedAtWorkPC = "stopped_at_work_pc"
+
+// EndedError reports that the Work PC ended the session on purpose; a viewer
+// must not reconnect on its own after it.
+type EndedError struct{ Reason string }
+
+func (e *EndedError) Error() string {
+	if e.Reason == EndedStoppedAtWorkPC {
+		return "the person at the Work PC stopped sharing the screen"
+	}
+	return "the Work PC ended the screen session (" + e.Reason + ")"
+}
+
+// EndedByWorkPC reports whether err says the Work PC ended the session on
+// purpose, so the viewer should stop rather than reconnect.
+func EndedByWorkPC(err error) bool {
+	var ended *EndedError
+	return errors.As(err, &ended)
+}
+
 type Message struct {
 	Type   string          `json:"type"`
 	ID     uint64          `json:"id,omitempty"`
 	OK     bool            `json:"ok,omitempty"`
 	Error  string          `json:"error,omitempty"`
 	Result json.RawMessage `json:"result,omitempty"`
+	// Reason says why an "ended" message ended the session.
+	Reason string `json:"reason,omitempty"`
 	*Status
 }
 

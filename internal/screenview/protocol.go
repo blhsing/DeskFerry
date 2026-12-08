@@ -37,9 +37,11 @@ type Request struct {
 	TileSize   int    `json:"tile_size,omitempty"`
 	// Protocol 2 asks for the live session in docs/screen-live-protocol.md.
 	// Older Work agents ignore these fields and answer with the legacy stream.
-	Protocol    int    `json:"protocol,omitempty"`
-	Client      string `json:"client,omitempty"`
-	Name        string `json:"name,omitempty"`
+	Protocol int    `json:"protocol,omitempty"`
+	Client   string `json:"client,omitempty"`
+	Name     string `json:"name,omitempty"`
+	// User is the viewing person's name as their OS registers it, if known.
+	User        string `json:"user,omitempty"`
 	ClientHello string `json:"client_hello,omitempty"`
 	// Features lists optional rect encodings the client can draw.
 	Features []string `json:"features,omitempty"`

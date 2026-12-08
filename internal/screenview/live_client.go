@@ -40,6 +40,8 @@ type LiveClientOptions struct {
 	// Client is "viewer" or "agent"; Name is shown on the Work PC's banner.
 	Client string
 	Name   string
+	// User is the viewing person's name, shown on the banner when set.
+	User string
 	// LegacyIntervalMS is the legacy stream interval when live mode is not
 	// available. Zero uses 1000 ms.
 	LegacyIntervalMS int
@@ -148,6 +150,7 @@ func StartLive(ctx context.Context, rw io.ReadWriteCloser, opts LiveClientOption
 		request.Protocol = ProtocolLive
 		request.Client = opts.Client
 		request.Name = opts.Name
+		request.User = opts.User
 		request.ClientHello = base64.RawURLEncoding.EncodeToString(handshake.hello)
 		request.Features = []string{FeatureScaledJPEG}
 		if opts.VideoDecoder != nil || opts.PassthroughVideo {
@@ -537,6 +540,9 @@ func (c *LiveClient) liveLoop() {
 				if value, ok := c.pending.Load(message.ID); ok {
 					value.(chan Message) <- message
 				}
+			case "ended":
+				c.finish(&EndedError{Reason: message.Reason})
+				return
 			case "status":
 				if message.Status != nil {
 					c.stateMu.Lock()

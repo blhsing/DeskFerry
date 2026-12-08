@@ -30,6 +30,18 @@ func TestDescribe(t *testing.T) {
 			caption: "Screen shared through DeskFerry · Remote control is on",
 		},
 		{
+			name:    "named person controlling",
+			state:   screenview.SessionState{ClientName: "blhsing-px13", ClientUser: " 邢本立 ", ClientKind: "viewer", Live: true, ControlActive: true},
+			title:   "邢本立 on blhsing-px13 can use your mouse and keyboard",
+			caption: "Screen shared through DeskFerry · Remote control is on",
+		},
+		{
+			name:    "named person without a computer name",
+			state:   screenview.SessionState{ClientUser: "Ben Hsing", ClientKind: "viewer", Live: true},
+			title:   "Ben Hsing is viewing your screen",
+			caption: "Screen shared through DeskFerry · Remote control is off",
+		},
+		{
 			name:    "agent viewing",
 			state:   screenview.SessionState{ClientName: "HOME-PC", ClientKind: "agent", Live: true},
 			title:   "An AI agent on HOME-PC is viewing your screen",

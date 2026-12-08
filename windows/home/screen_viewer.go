@@ -25,6 +25,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"deskferry/internal/buildinfo"
+	"deskferry/internal/osuser"
 	"deskferry/internal/screenview"
 	"deskferry/internal/tunnel"
 	"deskferry/windows/uikit"
@@ -424,14 +425,28 @@ func (v *screenViewer) start() {
 
 // run keeps a screen session open until the user stops it: when a session
 // drops on its own (a proxy or the relay cut the connection), it reconnects
-// with a growing delay.
+// with a growing delay. When the person at the Work PC stops sharing, it
+// stops instead.
 func (v *screenViewer) run(ctx context.Context) {
 	attempt := 0
 	reconnecting := false
 	for {
 		started := time.Now()
-		established, reason := v.runSession(ctx, reconnecting)
+		established, reason, endedByWork := v.runSession(ctx, reconnecting)
 		if ctx.Err() != nil {
+			return
+		}
+		if endedByWork {
+			v.mu.Lock()
+			cancel := v.cancel
+			v.cancel = nil
+			v.mu.Unlock()
+			if cancel != nil {
+				cancel()
+			}
+			v.owner.appendLog("Screen session ended: %s.", reason)
+			v.setStatus(screenEndedStatus(reason))
+			v.onUI(func() { _ = v.liveButton.SetText("Start") })
 			return
 		}
 		if !established && !reconnecting {
@@ -465,6 +480,11 @@ func (v *screenViewer) run(ctx context.Context) {
 	}
 }
 
+// screenEndedStatus is the status line after the Work PC ended the session.
+func screenEndedStatus(reason string) string {
+	return "Stopped: " + reason + ". Select Start to view it again."
+}
+
 // screenReconnectDelay returns the wait before reconnect attempt n: 2, 4, 8,
 // 16, then 30 seconds.
 func screenReconnectDelay(attempt int) time.Duration {
@@ -475,15 +495,15 @@ func screenReconnectDelay(attempt int) time.Duration {
 }
 
 // runSession opens one screen session and returns when it ends: whether it
-// was established, and why it ended.
-func (v *screenViewer) runSession(ctx context.Context, reconnecting bool) (bool, string) {
+// was established, why it ended, and whether the Work PC ended it on purpose.
+func (v *screenViewer) runSession(ctx context.Context, reconnecting bool) (bool, string, bool) {
 	cfg := v.cfg
 	conn, route, err := dialRelayService(ctx, cfg, tunnel.ServiceScreen)
 	if err != nil {
 		if ctx.Err() == nil && !reconnecting {
 			v.setStatus("Screen connection failed: " + err.Error())
 		}
-		return false, err.Error()
+		return false, err.Error(), false
 	}
 	v.owner.appendLog("Screen connection selected relay=%s proxy=%s protocol=%s relay_protocol=%s.", route.RelayAddr, route.Proxy, route.Protocol, route.RelayProtocol)
 	v.setStatus(fmt.Sprintf("Connected through %s via %s (%s); waiting for the Work PC...", route.RelayAddr, route.Proxy, route.Protocol))
@@ -495,6 +515,7 @@ func (v *screenViewer) runSession(ctx context.Context, reconnecting bool) (bool,
 		VideoDecoder: screenview.MediaFoundationDecoder,
 		Client:       "viewer",
 		Name:         hostname,
+		User:         osuser.DisplayName(),
 		OnFrame:      v.onFrame,
 		OnStatus:     v.onStatus,
 		OnCursor:     v.onCursor,
@@ -505,13 +526,13 @@ func (v *screenViewer) runSession(ctx context.Context, reconnecting bool) (bool,
 		if ctx.Err() == nil && !reconnecting {
 			v.setStatus("Screen session failed: " + err.Error())
 		}
-		return false, err.Error()
+		return false, err.Error(), false
 	}
 	v.mu.Lock()
 	if v.closed || ctx.Err() != nil {
 		v.mu.Unlock()
 		_ = client.Close()
-		return false, "stopped"
+		return false, "stopped", false
 	}
 	v.client = client
 	v.mu.Unlock()
@@ -544,10 +565,11 @@ func (v *screenViewer) runSession(ctx context.Context, reconnecting bool) (bool,
 		select {
 		case <-ctx.Done():
 			_ = client.Close()
-			return true, "stopped"
+			return true, "stopped", false
 		case <-client.Done():
 			reason := "the connection closed"
-			if err := client.Err(); err != nil {
+			err := client.Err()
+			if err != nil {
 				reason = err.Error()
 			}
 			// Forget the ended session, so the controls stop offering it and
@@ -562,7 +584,7 @@ func (v *screenViewer) runSession(ctx context.Context, reconnecting bool) (bool,
 				_ = v.stats.SetText("")
 				v.updateControlButtons()
 			})
-			return true, reason
+			return true, reason, screenview.EndedByWorkPC(err)
 		case now := <-ticker.C:
 			v.updateStats(client, now)
 		}

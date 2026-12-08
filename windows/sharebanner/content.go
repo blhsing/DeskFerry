@@ -56,6 +56,9 @@ func describe(state screenview.SessionState) content {
 		result.badge = badgeAgent
 	case kindPerson:
 		who = "A person"
+		if user := sanitizeName(state.ClientUser); user != "" {
+			who = user
+		}
 	}
 	switch {
 	case who == "" && name == "":

@@ -19,6 +19,7 @@ import (
 
 	"nhooyr.io/websocket"
 
+	"deskferry/internal/osuser"
 	"deskferry/internal/screenview"
 	"deskferry/internal/tunnel"
 )
@@ -358,13 +359,19 @@ func (s *macScreenSocket) start(parent context.Context) {
 
 // run keeps the screen session open until it is stopped: when a session
 // drops on its own and cannot resume, it reconnects with a growing delay.
+// When the person at the Work PC stops sharing, it stops instead.
 func (s *macScreenSocket) run(ctx context.Context, cfg config) {
 	attempt := 0
 	reconnecting := false
 	for {
 		started := time.Now()
-		established, reason := s.runSession(ctx, cfg, reconnecting)
+		established, reason, endedByWork := s.runSession(ctx, cfg, reconnecting)
 		if ctx.Err() != nil {
+			return
+		}
+		if endedByWork {
+			log.Printf("screen session ended: %s", reason)
+			s.stop("stopped", "Stopped: "+reason+". Select Start to view it again.")
 			return
 		}
 		if !established && !reconnecting {
@@ -396,14 +403,14 @@ func screenReconnectDelay(attempt int) time.Duration {
 }
 
 // runSession opens one screen session and returns when it ends: whether it
-// was established, and why it ended.
-func (s *macScreenSocket) runSession(ctx context.Context, cfg config, reconnecting bool) (bool, string) {
+// was established, why it ended, and whether the Work PC ended it on purpose.
+func (s *macScreenSocket) runSession(ctx context.Context, cfg config, reconnecting bool) (bool, string, bool) {
 	conn, relayAddr, err := dialRelayService(ctx, cfg, tunnel.ServiceScreen)
 	if err != nil {
 		if ctx.Err() == nil && !reconnecting {
 			s.setPhase("error", "Screen connection failed: "+err.Error())
 		}
-		return false, err.Error()
+		return false, err.Error(), false
 	}
 	s.setPhase("connecting", "Connected through "+relayAddr+"; waiting for the Work PC")
 	hostname, _ := os.Hostname()
@@ -419,6 +426,7 @@ func (s *macScreenSocket) runSession(ctx context.Context, cfg config, reconnecti
 		PassthroughVideo: video,
 		Client:           "viewer",
 		Name:             hostname,
+		User:             osuser.DisplayName(),
 		OnEncoded:        s.forward,
 		OnStatus:         s.onStatus,
 		OnCursor:         s.forwardCursor,
@@ -429,13 +437,13 @@ func (s *macScreenSocket) runSession(ctx context.Context, cfg config, reconnecti
 		if ctx.Err() == nil && !reconnecting {
 			s.setPhase("error", "Screen session failed: "+err.Error())
 		}
-		return false, err.Error()
+		return false, err.Error(), false
 	}
 	s.mu.Lock()
 	if ctx.Err() != nil {
 		s.mu.Unlock()
 		_ = client.Close()
-		return false, "stopped"
+		return false, "stopped", false
 	}
 	s.client = client
 	s.needKey = true
@@ -463,7 +471,8 @@ func (s *macScreenSocket) runSession(ctx context.Context, cfg config, reconnecti
 	select {
 	case <-client.Done():
 		reason := "the connection closed"
-		if err := client.Err(); err != nil {
+		err := client.Err()
+		if err != nil {
 			reason = err.Error()
 		}
 		_ = client.Close()
@@ -475,10 +484,10 @@ func (s *macScreenSocket) runSession(ctx context.Context, cfg config, reconnecti
 		}
 		s.mu.Unlock()
 		s.controller.setScreenClient(nil)
-		return true, reason
+		return true, reason, screenview.EndedByWorkPC(err)
 	case <-ctx.Done():
 		_ = client.Close()
-		return true, "stopped"
+		return true, "stopped", false
 	}
 }
 

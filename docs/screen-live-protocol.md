@@ -204,6 +204,13 @@ Web and Android clients map their key codes to Windows virtual-key codes.
   example `Default` or `Winlogon`), `locked` (bool), `foreground_title`,
   `cursor` (`[x,y]`), `capture` (`dxgi`/`gdi`), `viewers` (sessions sharing the
   screen).
+- `{"type":"ended","reason":"stopped_at_work_pc"}` is sent just before the Work
+  PC ends the session on purpose: the person at the Work PC selected Stop
+  sharing on the banner. The Work PC waits up to 2 seconds for it to be written,
+  then closes. A viewer that receives `ended` must not reconnect on its own; it
+  shows the reason and waits for its user to start again. Viewers keep
+  reconnecting after any other close, which they treat as a dropped connection.
+  Viewers older than 0.17.0 ignore the message and reconnect.
 
 ## Audio
 

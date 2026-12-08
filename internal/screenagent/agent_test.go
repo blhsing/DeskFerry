@@ -13,6 +13,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -63,6 +64,15 @@ func (h *testHost) UITree(screenview.Command) ([]screenview.UINode, error) {
 // newTestAgent serves a 3840x2160 screen so screenshots are scaled by 0.5.
 func newTestAgent(t *testing.T) (*Agent, *testHost) {
 	t.Helper()
+	agent, host, _ := newStoppableTestAgent(t, nil)
+	return agent, host
+}
+
+// newStoppableTestAgent is newTestAgent whose sessions end as if the person
+// at the Work PC stopped sharing when stop closes; it also counts connections.
+func newStoppableTestAgent(t *testing.T, stop <-chan struct{}) (*Agent, *testHost, *atomic.Int32) {
+	t.Helper()
+	var connections atomic.Int32
 	frame := image.NewRGBA(image.Rect(0, 0, 3840, 2160))
 	for i := range frame.Pix {
 		frame.Pix[i] = 255
@@ -70,6 +80,7 @@ func newTestAgent(t *testing.T) (*Agent, *testHost) {
 	host := &testHost{}
 	key := screenview.DeriveScreenKey("room", "secret")
 	connect := func(ctx context.Context) (*screenview.LiveClient, error) {
+		connections.Add(1)
 		serverSide, clientSide := net.Pipe()
 		go func() {
 			defer serverSide.Close()
@@ -85,13 +96,34 @@ func newTestAgent(t *testing.T) (*Agent, *testHost) {
 			_ = screenview.ServeLive(context.Background(), struct {
 				io.Reader
 				io.Writer
-			}{reader, serverSide}, request, screenview.LiveServerOptions{ScreenKey: key, ControlAllowed: true, Source: &testSource{frame: frame}, Host: host, Logf: t.Logf})
+			}{reader, serverSide}, request, screenview.LiveServerOptions{ScreenKey: key, ControlAllowed: true, Source: &testSource{frame: frame}, Host: host, Logf: t.Logf, StopSharing: stop})
 		}()
 		return screenview.StartLive(ctx, clientSide, screenview.LiveClientOptions{ScreenKey: key, Client: "agent", Name: "test"})
 	}
 	agent := New(connect, Options{SettleQuiet: 50 * time.Millisecond, SettleTimeout: 2 * time.Second})
 	t.Cleanup(agent.Close)
-	return agent, host
+	return agent, host, &connections
+}
+
+func TestAgentDoesNotReconnectAfterStopSharing(t *testing.T) {
+	stop := make(chan struct{})
+	agent, _, connections := newStoppableTestAgent(t, stop)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if _, err := agent.Do(ctx, "screenshot", nil); err != nil {
+		t.Fatal(err)
+	}
+	close(stop)
+	time.Sleep(500 * time.Millisecond) // the end notice arrives and the session closes
+	for range 2 {
+		_, err := agent.Do(ctx, "screenshot", nil)
+		if Code(err) != "stopped_at_work_pc" {
+			t.Fatalf("action after Stop sharing: %v, want stopped_at_work_pc", err)
+		}
+	}
+	if got := connections.Load(); got != 1 {
+		t.Fatalf("the agent connected %d times; it must not reconnect after Stop sharing", got)
+	}
 }
 
 func TestAgentActionsUseScreenshotCoordinates(t *testing.T) {

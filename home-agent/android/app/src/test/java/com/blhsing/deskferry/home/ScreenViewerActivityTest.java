@@ -14,6 +14,14 @@ public class ScreenViewerActivityTest {
     }
 
     @Test
+    public void endedReasonsExplainWhoStoppedTheSession() {
+        assertEquals("the person at the Work PC stopped sharing the screen",
+                ScreenViewerActivity.endedText("stopped_at_work_pc"));
+        assertEquals("the Work PC ended the screen session (shutting_down)",
+                ScreenViewerActivity.endedText("shutting_down"));
+    }
+
+    @Test
     public void micErrorsExplainWhatToDo() {
         assertEquals("take control before sending your microphone",
                 ScreenViewerActivity.micErrorText("control_not_enabled: take control before sending your microphone"));

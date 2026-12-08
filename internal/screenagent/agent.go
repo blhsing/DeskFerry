@@ -40,7 +40,9 @@ type Options struct {
 // Connector opens a live screen session.
 type Connector func(ctx context.Context) (*screenview.LiveClient, error)
 
-// Agent runs actions on one Work PC, reconnecting when the session ends.
+// Agent runs actions on one Work PC, reconnecting when the session drops.
+// Once the person at the Work PC stops sharing, it does not reconnect: every
+// later action fails with stopped_at_work_pc until the agent is restarted.
 type Agent struct {
 	opts    Options
 	connect Connector
@@ -48,6 +50,7 @@ type Agent struct {
 	mu        sync.Mutex
 	client    *screenview.LiveClient
 	controlOn bool
+	stopped   error // set when the Work PC ended the session on purpose
 }
 
 // New returns an Agent that connects with connect on first use.
@@ -112,11 +115,17 @@ func (a *Agent) session(ctx context.Context) (*screenview.LiveClient, error) {
 	if a.client != nil {
 		select {
 		case <-a.client.Done():
+			if err := a.client.Err(); screenview.EndedByWorkPC(err) {
+				a.stopped = fail("stopped_at_work_pc", "%v; DeskFerry will not reconnect on its own. Ask your user before viewing that screen again, then restart this DeskFerry agent", err)
+			}
 			a.client = nil
 			a.controlOn = false
 		default:
 			return a.client, nil
 		}
+	}
+	if a.stopped != nil {
+		return nil, a.stopped
 	}
 	// The connection lives as long as the session, so it gets its own
 	// context; only the wait for it is bounded.
