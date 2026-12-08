@@ -636,17 +636,13 @@ func TestAgentIdentityReplacesExistingWaitingSocket(t *testing.T) {
 	}
 	first := dialRoleHeaders(t, ctx, server.URL, "/relay/unit-replace/ws", "agent", headers)
 	defer first.Close(websocket.StatusNormalClosure, "")
-	status := getStatus(t, server.URL, "unit-replace")
-	if len(status.Rooms) != 1 || status.Rooms[0].WaitingAgents != 1 {
-		t.Fatalf("initial waiting agents = %+v, want 1", status.Rooms)
-	}
+	// The relay records a waiting agent just after the WebSocket opens, so
+	// wait for it rather than reading the status once (flaky on slow CI).
+	waitForWaitingAgents(t, server.URL, "unit-replace", 1)
 
 	second := dialRoleHeaders(t, ctx, server.URL, "/relay/unit-replace/ws", "agent", headers)
 	defer second.Close(websocket.StatusNormalClosure, "")
-	status = getStatus(t, server.URL, "unit-replace")
-	if len(status.Rooms) != 1 || status.Rooms[0].WaitingAgents != 1 {
-		t.Fatalf("replacement waiting agents = %+v, want 1", status.Rooms)
-	}
+	waitForWaitingAgents(t, server.URL, "unit-replace", 1)
 
 	readCtx, stopRead := context.WithTimeout(ctx, 2*time.Second)
 	defer stopRead()
