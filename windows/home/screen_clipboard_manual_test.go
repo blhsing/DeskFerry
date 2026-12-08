@@ -6,6 +6,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
@@ -69,6 +70,25 @@ func TestManualClipboardSyncArrives(t *testing.T) {
 		t.Fatalf("take control: %v", err)
 	}
 	defer client.SetControl(context.Background(), false, false)
+	// With DESKFERRY_MANUAL_CLIP_SEND set, first send that text and a 30 MB
+	// file from this PC, as copying here would.
+	if text := os.Getenv("DESKFERRY_MANUAL_CLIP_SEND"); text != "" {
+		for deadline := time.Now().Add(20 * time.Second); !client.ClipboardAvailable(); time.Sleep(100 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the clipboard channel did not open")
+			}
+		}
+		big := filepath.Join(t.TempDir(), "from-viewer.bin")
+		if err := os.WriteFile(big, make([]byte, 30<<20), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		started := time.Now()
+		err := client.SendClipboard(ctx, &clipdata.Data{
+			Items: []clipdata.Item{{Format: clipdata.Text, Data: []byte(text)}},
+			Files: []clipdata.File{{Path: "from-viewer.bin", Source: big, Size: 30 << 20}},
+		})
+		t.Logf("sent text and a 30 MB file in %s: %v", time.Since(started).Round(time.Millisecond), err)
+	}
 	deadline := time.After(time.Duration(seconds) * time.Second)
 	for {
 		select {

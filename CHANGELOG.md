@@ -1,5 +1,9 @@
 # Release Notes
 
+## 0.18.1 - 2026-12-08
+
+- Send copies made on the Work PC to the viewer. The Work PC's capture helper runs as LocalSystem, and Windows withheld the clipboard-change notices caused by the signed-in user's programs from it, so copies went from the viewer to the Work PC but not back. The helper now lets those notices through and also checks the clipboard's change counter twice a second as a backstop. Only the Work PC needs 0.18.1; viewers and relays are unchanged.
+
 ## 0.18.0 - 2026-12-08
 
 - Sync the clipboard both ways while a viewer is in control. Whatever is copied on the Work PC lands on the viewer's clipboard, and whatever is copied on the viewing PC lands on the Work PC's: text, formatted text (HTML and RTF), images, files and folders, and Windows app formats such as Excel cells (`Biff12`, `XML Spreadsheet`, `Csv`) or charts, each restored under its own format on Windows. There is no size limit: files stream from disk to disk in chunks, and a copy that would not fit on the receiving disk is refused with a message. Passwords are copied too; the markers password managers set travel with the copy, so it stays out of clipboard history on the other PC as well. Sync runs on a connection of its own (a new relay service, `clipboard`, which all three relays now pair), so large copies never hold up the screen; a copy that takes more than a second shows its progress in the viewer and on the Work PC's sharing banner, and a newer copy replaces one still in flight. The Windows, macOS and Android viewers replace Send clipboard and Get clipboard with one Sync clipboard switch, on by default and remembered. Nothing is synced without control, and `clipboard_get` now needs control too. Copies a viewer sends are kept on the Work PC under `C:\ProgramData\DeskFerry\clipboard` until the next copy. Older relays cannot carry the clipboard: the viewer says so and the screen keeps working.

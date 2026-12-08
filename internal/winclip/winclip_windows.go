@@ -47,6 +47,7 @@ var (
 	procGetMessageW                = user32.NewProc("GetMessageW")
 	procDispatchMessageW           = user32.NewProc("DispatchMessageW")
 	procPostMessageW               = user32.NewProc("PostMessageW")
+	procChangeWindowMessageFilter  = user32.NewProc("ChangeWindowMessageFilterEx")
 	procGlobalAlloc                = kernel32.NewProc("GlobalAlloc")
 	procGlobalFree                 = kernel32.NewProc("GlobalFree")
 	procGlobalLock                 = kernel32.NewProc("GlobalLock")
@@ -499,6 +500,10 @@ func Watch(ctx context.Context) (<-chan struct{}, error) {
 			delete(listeners, hwnd)
 			listenerMu.Unlock()
 		}()
+		// The Work PC's capture helper runs as LocalSystem: without this,
+		// Windows' integrity rules can keep clipboard notices caused by the
+		// signed-in user's programs from reaching it.
+		procChangeWindowMessageFilter.Call(hwnd, wmClipboard, 1 /* MSGFLT_ALLOW */, 0)
 		if ok, _, callErr := procAddClipboardFormatListener.Call(hwnd); ok == 0 {
 			ready <- fmt.Errorf("watch the clipboard: %v", callErr)
 			return
@@ -508,6 +513,28 @@ func Watch(ctx context.Context) (<-chan struct{}, error) {
 		go func() {
 			<-ctx.Done()
 			procPostMessageW.Call(hwnd, wmStop, 0, 0)
+		}()
+		// Backstop: compare the clipboard's change counter twice a second,
+		// in case a notice is filtered out anyway. This is a local check of
+		// a counter, not a read of the clipboard.
+		go func() {
+			last := Sequence()
+			ticker := time.NewTicker(500 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+				}
+				if seq := Sequence(); seq != last {
+					last = seq
+					select {
+					case changes <- struct{}{}:
+					default:
+					}
+				}
+			}
 		}()
 		var msg [48]byte
 		for {
