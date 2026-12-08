@@ -223,3 +223,44 @@ func TestParseCombo(t *testing.T) {
 		t.Fatalf("bogus key = %v", err)
 	}
 }
+
+func TestScreenToolsResolveDestinationAndClose(t *testing.T) {
+	agent, _ := newTestAgent(t)
+	var resolved []string
+	tools := ScreenTools(func(_ context.Context, args Args) (*Agent, error) {
+		name, _ := args.Str("destination")
+		resolved = append(resolved, name)
+		return agent, nil
+	}, map[string]any{"destination": map[string]any{"type": "string"}})
+	server := &Server{Name: "t", Tools: tools}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for _, tool := range tools {
+		if _, ok := tool.InputSchema["properties"].(map[string]any)["destination"]; !ok {
+			t.Fatalf("%s has no destination property", tool.Name)
+		}
+	}
+	if _, err := server.Call(ctx, "cursor_position", Args{"destination": json.RawMessage(`"Lab"`)}); err != nil {
+		t.Fatal(err)
+	}
+	// clipboard_get takes control first, as the Work PC requires.
+	if text, err := server.Call(ctx, "clipboard_get", nil); err != nil || text.Text != "copied" {
+		t.Fatalf("clipboard_get = %q, %v", text.Text, err)
+	}
+	closed, err := server.Call(ctx, "screen_close", nil)
+	if err != nil || !strings.Contains(closed.Text, "Ended") {
+		t.Fatalf("screen_close = %q, %v", closed.Text, err)
+	}
+	if again, _ := server.Call(ctx, "screen_close", nil); !strings.Contains(again.Text, "No screen session") {
+		t.Fatalf("second screen_close = %q", again.Text)
+	}
+	if _, err := server.Call(ctx, "screenshot", nil); err != nil {
+		t.Fatalf("screenshot after screen_close did not reconnect: %v", err)
+	}
+	if len(resolved) != 5 || resolved[0] != "Lab" {
+		t.Fatalf("resolved = %q", resolved)
+	}
+	if _, err := server.Call(ctx, "nope", nil); Code(err) != "bad_request" {
+		t.Fatalf("unknown tool = %v", err)
+	}
+}
