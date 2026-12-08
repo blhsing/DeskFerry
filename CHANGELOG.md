@@ -1,5 +1,10 @@
 # Release Notes
 
+## 0.19.1 - 2026-12-08
+
+- Keep the sharing banner minimized when the viewer switches from viewing to control. The minimized pill turns red, as the full banner does, instead of expanding to the full banner.
+- Remember where the person at the Work PC dragged the sharing banner. Later sessions open it in the same place, minimized or not; a place that is no longer on any screen (a monitor was unplugged or the resolution changed) moves to the nearest screen. When several sessions are open at once, the first banner takes that place and the others line up clear of it. The place is kept in `C:\ProgramData\DeskFerry\share-banner.json` beside the minimized state. Only the Work PC changes.
+
 ## 0.19.0 - 2026-12-08
 
 - Switch sound qualities by timestamps. Every audio record now carries the moment of the Work PC's sound it decodes to (in 48 kHz frames, after the encoder's own delay), and a new stream starts with the last 100 ms of sound so its codec has warmed up by the switch point. The Windows, macOS and Android viewers know the moment of every decoded sample (macOS and Android from their decoders' timestamps, which also covers decoders that drop a codec's start-up samples) and crossfade at exactly the moment the old stream's held-back sound starts, as soon as the new stream has decoded it. 0.18.3 lined streams up by matching their waveforms, which failed in quiet passages and could pick the wrong cycle of a steady tone, and on GitHub's Windows build its test missed several switches. Now every switch lands on the same sample in silence, in steady tones and in music, usually within about 100 ms instead of 280 ms, with almost no processing. Lost records leave silence in their place instead of shifting the sound. Work PCs and viewers must both run 0.19.0: an older viewer still switches by matching sound, and a newer viewer cannot line up an older Work PC's streams.

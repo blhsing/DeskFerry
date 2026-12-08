@@ -3,6 +3,8 @@
 package sharebanner
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"deskferry/internal/screenview"
@@ -35,18 +37,55 @@ func TestCompactLayoutSizes(t *testing.T) {
 	}
 }
 
-func TestControlStartingExpandsTheCompactBanner(t *testing.T) {
+func TestControlStartingKeepsTheBannerMinimized(t *testing.T) {
 	b := &banner{dpi: 96, compact: true, view: describe(screenview.SessionState{ClientKind: "viewer", Live: true}), rendering: true}
 	b.pending, b.hasPending = screenview.SessionState{ClientKind: "viewer", Live: true, ControlActive: true}, true
 	b.applyPending()
-	if b.compact {
-		t.Fatal("the banner stayed compact when remote control started")
+	if !b.compact || !b.view.control {
+		t.Fatalf("compact %v control %v; want a compact banner showing remote control", b.compact, b.view.control)
 	}
-	b.compact = true
-	b.pending, b.hasPending = screenview.SessionState{ClientKind: "viewer", Live: true, ControlActive: true}, true
+	b.compact = false
+	b.pending, b.hasPending = screenview.SessionState{ClientKind: "viewer", Live: true}, true
 	b.applyPending()
-	if !b.compact {
-		t.Fatal("an unchanged state expanded a banner the user minimized")
+	if b.compact {
+		t.Fatal("control ending minimized the full banner")
+	}
+}
+
+func TestSettingsKeepMinimizedAndPosition(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "share-banner.json")
+	saved := settingsPath
+	settingsPath = func() string { return path }
+	defer func() { settingsPath = saved }()
+	if _, _, ok := loadPosition(); ok {
+		t.Fatal("a position before any drag")
+	}
+	saveMinimized(true)
+	savePosition(-1200, 340)
+	if x, y, ok := loadPosition(); !ok || x != -1200 || y != 340 || !loadMinimized() {
+		t.Fatalf("got %d,%d %v minimized %v", x, y, ok, loadMinimized())
+	}
+	saveMinimized(false)
+	if x, y, ok := loadPosition(); !ok || x != -1200 || y != 340 || loadMinimized() {
+		t.Fatal("saving the minimized state lost the position")
+	}
+	// Files from before positions were saved still load.
+	if err := os.WriteFile(path, []byte(`{"minimized":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := loadPosition(); ok || !loadMinimized() {
+		t.Fatal("an older settings file did not load")
+	}
+}
+
+func TestSavedPositionOffScreenComesBackOnScreen(t *testing.T) {
+	b := &banner{dpi: 96, userMoved: true, anchorX: 1 << 20, anchorY: -(1 << 20)}
+	b.layout.width, b.layout.height = 104, 32
+	b.clampAnchor()
+	rect := b.screenRect()
+	work, ok := monitorWorkArea(rect, monitorDefaultToNearest)
+	if !ok || rect.Left < work.Left || rect.Right > work.Right || rect.Top < work.Top || rect.Bottom > work.Bottom {
+		t.Fatalf("banner %+v is outside the work area %+v", rect, work)
 	}
 }
 

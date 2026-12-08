@@ -149,8 +149,8 @@ type banner struct {
 	stopSharingPending bool
 
 	// compact is the minimized form: icon buttons only. Sessions open in the
-	// form the person last chose; the full banner comes back when remote
-	// control starts, without changing that choice.
+	// form the person last chose, and it stays that way when remote control
+	// starts (the pill turns red, as the full banner does).
 	compact bool
 	// tooltip names the icon buttons; tooltipShown is each tool's text.
 	tooltip      win.HWND
@@ -207,6 +207,12 @@ func newBanner(actions Actions, initial screenview.SessionState) (*banner, error
 	}
 	b.hwnd = hwnd
 	b.markOrder()
+	// The first banner opens where the person last dragged one; others
+	// line up clear of it.
+	if x, y, ok := loadPosition(); ok && len(b.otherBanners()) == 0 {
+		b.userMoved, b.anchorX, b.anchorY = true, x, y
+		b.markMoved()
+	}
 	banners.Store(hwnd, b)
 	if dpi := win.GetDpiForWindow(hwnd); dpi != 0 {
 		b.dpi = int(dpi)
@@ -345,12 +351,6 @@ func (b *banner) applyPending() {
 	}
 	view := describe(state)
 	changed := view != b.view
-	if view.control && !b.view.control && b.compact {
-		// Remote control just started: show the full banner so the person at
-		// this PC notices.
-		b.compact = false
-		changed = true
-	}
 	b.view = view
 	if !view.control {
 		if b.stopControlPending {
@@ -464,6 +464,9 @@ func (b *banner) mouseDown(x, y int32) {
 func (b *banner) mouseUp(x, y int32) {
 	pressed := b.pressed
 	wasActive := b.dragging || pressed >= 0
+	if b.dragging && b.userMoved && (b.anchorX != b.dragAnchorX || b.anchorY != b.dragAnchorY) {
+		savePosition(b.anchorX, b.anchorY)
+	}
 	b.dragging = false
 	b.pressed = -1
 	if wasActive {
