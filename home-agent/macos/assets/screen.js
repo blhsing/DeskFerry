@@ -807,8 +807,9 @@ function initViewer() {
   // Adaptive audio: when this browser decodes the Work PC's FLAC and every
   // AAC tier, the Work PC picks the sound's quality from the connection and
   // sends tagged records (0x06). DeskFerryAudioTiers.AudioReceiver decodes
-  // each stream, lines up and crossfades tier switches, and hands 48 kHz
-  // stereo to playPcm, which schedules it like the fixed AAC stream.
+  // each stream, crossfades tier switches at the same moment by the
+  // records' stamps (passed through WebCodecs as timestamps), and hands
+  // 48 kHz stereo to playPcm, which schedules it like the fixed AAC stream.
   const Tiers = typeof window !== 'undefined' ? window.DeskFerryAudioTiers : undefined;
   const NO_CODECS = { codecs: [], aacMode: '' };
   const audioProbe = soundSupported && Tiers ? Tiers.probeAudioCodecs(AudioDecoder).catch(() => NO_CODECS) : Promise.resolve(NO_CODECS);
@@ -854,8 +855,11 @@ function initViewer() {
     const make = () => new AudioDecoder({
       output: audio => {
         let pcm = null;
+        // The timestamp is the record's stamp in microseconds: back to the
+        // Work PC's 48 kHz frame.
+        const stamp = Math.round(audio.timestamp * 48000 / 1e6);
         try { pcm = audioToOutput(audio); } catch (error) { pcm = new Float32Array(0); } finally { audio.close(); }
-        deliver(pcm);
+        deliver(pcm, stamp);
       },
       error: () => deliver(null),
     });
@@ -869,8 +873,8 @@ function initViewer() {
       return null;
     }
     return {
-      decode(recordTag, recordData, position) {
-        const timestamp = Math.round(position * 1e6 / 48000);
+      decode(recordTag, recordData, stamp) {
+        const timestamp = Math.round(stamp * 1e6 / 48000);
         if (recordTag === Tiers.TAG_FLAC) {
           // A decoder that falls behind drops sound rather than delaying it.
           if (configured !== 'flac' || decoder.decodeQueueSize > 8) return;
@@ -878,7 +882,9 @@ function initViewer() {
           return;
         }
         if (recordTag !== Tiers.TAG_AAC) return;
-        let offset = 0;
+        // Each ADTS frame decodes to 1024 samples at its rate: count them in
+        // 48 kHz frames before converting, so rounding never adds up.
+        let frames48 = 0;
         for (const frame of splitAdts(recordData)) {
           if (frame.blocks !== 1 || frame.channels < 1) continue;
           const key = frame.objectType + '/' + frame.sampleRate + '/' + frame.channels;
@@ -891,9 +897,9 @@ function initViewer() {
             configured = key;
           }
           if (decoder.decodeQueueSize <= 8) {
-            decoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: timestamp + offset, data: aacMode === 'raw' ? frame.payload : frame.frame }));
+            decoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: Math.round((stamp + frames48) * 1e6 / 48000), data: aacMode === 'raw' ? frame.payload : frame.frame }));
           }
-          offset += Math.round(AAC_FRAME_SAMPLES * 1e6 / frame.sampleRate);
+          frames48 += AAC_FRAME_SAMPLES * 48000 / frame.sampleRate;
         }
       },
       close() {

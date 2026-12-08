@@ -24,16 +24,17 @@ func TestTierSwitchesKeepTheSoundInPlace(t *testing.T) {
 	tiers = append(tiers, AudioTiers[0], low, AudioTiers[0], AudioTiers[6], AudioTiers[1], low, AudioTiers[2], low, AudioTiers[0])
 	var played []int16
 	// DESKFERRY_AUDIO_DUMP records each record's decoded sound (stream id,
-	// sample count, 48 kHz stereo samples, little-endian) so other viewers'
-	// receivers can replay exactly what Windows' decoders produced.
+	// stamp, sample count, 48 kHz stereo samples, little-endian) so other
+	// viewers' receivers can replay exactly what Windows' decoders produced.
 	var dump []byte
+	var stamp int64
 	decoderFor := func(id uint16) AudioDecoderFactory {
 		return func(tag byte, data []byte) (AudioStreamDecoder, error) {
 			decoder, err := testViewerDecoder(tag, data)
 			if err != nil || os.Getenv("DESKFERRY_AUDIO_DUMP") == "" {
 				return decoder, err
 			}
-			return &dumpingDecoder{decoder, id, &dump}, nil
+			return &dumpingDecoder{decoder, id, &stamp, &dump}, nil
 		}
 	}
 	var streamID uint16
@@ -45,7 +46,7 @@ func TestTierSwitchesKeepTheSoundInPlace(t *testing.T) {
 	audioSwitchDebug = func(s string) { switches = append(switches, s) }
 	defer func() { audioSwitchDebug = nil }()
 	sender := newTestAudioSender(receiver.Add, 48*int(audioOverlap.Milliseconds()))
-	sender.before = func(id uint16) { streamID = id }
+	sender.before = func(id uint16, recordStamp int64) { streamID, stamp = id, recordStamp }
 	const chunk, every = 480, 48000 * 3 / 2
 	total := every * (len(tiers) + 1)
 	next := 0
@@ -164,14 +165,16 @@ func testViewerDecoder(tag byte, data []byte) (AudioStreamDecoder, error) {
 // that produced nothing.
 type dumpingDecoder struct {
 	AudioStreamDecoder
-	id   uint16
-	dump *[]byte
+	id    uint16
+	stamp *int64
+	dump  *[]byte
 }
 
 func (d *dumpingDecoder) Decode(tag byte, data []byte) ([]byte, int, int, error) {
 	pcm, rate, channels, err := d.AudioStreamDecoder.Decode(tag, data)
 	out := ResamplePCM(pcm, rate, channels, AudioOutputRate, AudioOutputChannels)
 	*d.dump = binary.LittleEndian.AppendUint16(*d.dump, d.id)
+	*d.dump = binary.LittleEndian.AppendUint64(*d.dump, uint64(*d.stamp))
 	*d.dump = binary.LittleEndian.AppendUint32(*d.dump, uint32(len(out)/2))
 	*d.dump = append(*d.dump, out...)
 	return pcm, rate, channels, err

@@ -111,33 +111,6 @@ public class AudioReceiverTest {
     }
 
     @Test
-    public void alignFindsWhereTheReferenceStarts() {
-        short[] candidate = tone(0, 12000);
-        // The reference is the tone from frame 3000: it starts at frame 3000 of the candidate.
-        short[] reference = tone(3000, 6000);
-        assertEquals(3000, AudioReceiver.align(reference, reference.length, candidate, candidate.length));
-        // A candidate that lags by codec delay: 700 frames of silence first.
-        short[] delayed = new short[candidate.length + 1400];
-        System.arraycopy(candidate, 0, delayed, 1400, candidate.length);
-        assertEquals(3700, AudioReceiver.align(reference, reference.length, delayed, delayed.length));
-    }
-
-    @Test
-    public void alignGivesUpOnSilenceOrUnrelatedSound() {
-        short[] silence = new short[2 * 6000];
-        short[] candidate = tone(0, 12000);
-        assertEquals(AudioReceiver.SILENT, AudioReceiver.align(silence, silence.length, candidate, candidate.length));
-        short[] noise = new short[2 * 12000];
-        java.util.Random random = new java.util.Random(1);
-        for (int i = 0; i < noise.length; i++) noise[i] = (short) (random.nextGaussian() * 5000);
-        short[] reference = tone(0, 6000);
-        assertEquals(AudioReceiver.NO_MATCH, AudioReceiver.align(reference, reference.length, noise, noise.length));
-        // A candidate shorter than the matched stretch cannot hold it.
-        short[] brief = tone(0, AudioReceiver.MATCH - 1);
-        assertEquals(AudioReceiver.NO_MATCH, AudioReceiver.align(candidate, candidate.length, brief, brief.length));
-    }
-
-    @Test
     public void parsesFlacStreamInfo() throws IOException {
         byte[] config = new byte[4 + 4 + 34];
         config[0] = 'f';
@@ -167,7 +140,7 @@ public class AudioReceiverTest {
         }
     }
 
-    /** Passes PCM through at its own rate and channels, as the Go test's fake decoder. */
+    /** Passes PCM through at its own rate and channels, stamped as the record was. */
     static final class PassThrough implements AudioReceiver.StreamDecoder {
         final int rate;
         final int channels;
@@ -179,8 +152,8 @@ public class AudioReceiverTest {
         }
 
         @Override
-        public AudioReceiver.Decoded decode(int tag, byte[] data, int offset, int length) {
-            return new AudioReceiver.Decoded(AudioReceiver.toSamples(data, offset, length), rate, channels);
+        public AudioReceiver.Decoded decode(int tag, byte[] data, int offset, int length, long stamp) {
+            return new AudioReceiver.Decoded(AudioReceiver.toSamples(data, offset, length), rate, channels, stamp);
         }
 
         @Override
@@ -189,142 +162,149 @@ public class AudioReceiverTest {
         }
     }
 
-    /** A codec stand-in: resamples the 48 kHz stereo input to its format and adds a start-up delay. */
-    static final class FakeCodec {
-        final int rate;
-        final int channels;
-        final int delay;
-        int pending;
+    /**
+     * Streams 48 kHz stereo sound to a receiver as a Work PC does: each stream stamped, a new
+     * stream given the last 100 ms first, and an old stream kept 500 ms after a newer one starts.
+     * Its stand-in codecs pass PCM through with a delay (frames of silence first) in blocks.
+     */
+    static final class Sender {
+        final AudioReceiver receiver;
+        final List<short[]> history = new ArrayList<>();
+        final List<Live> streams = new ArrayList<>();
+        long position;
+        int nextId;
 
-        FakeCodec(int rate, int channels, int delay) {
-            this.rate = rate;
-            this.channels = channels;
-            this.delay = delay;
+        static final class Live {
+            final int id;
+            final int block;
+            final short[] pending;
+            int pendingLength;
+            long stamp;
+            long until = -1;
+
+            Live(int id, int delay, int block, long first) {
+                this.id = id;
+                this.block = block;
+                this.pending = new short[2 * (delay + 48000)];
+                this.pendingLength = 2 * delay; // the codec's delay: silence first
+                this.stamp = first - delay;
+            }
         }
 
-        short[] encode(short[] pcm48) {
-            short[] pcm = AudioReceiver.resample(pcm48, 48000, 2, rate, channels);
-            if (pending < delay) {
-                int lead = delay - pending;
-                pending += lead;
-                short[] out = new short[lead * channels + pcm.length];
-                System.arraycopy(pcm, 0, out, lead * channels, pcm.length);
-                pcm = out;
+        Sender(AudioReceiver receiver) {
+            this.receiver = receiver;
+        }
+
+        void open(int delay, int block) throws IOException {
+            int historyFrames = 0;
+            for (short[] h : history) historyFrames += h.length / 2;
+            for (Live s : streams) if (s.until < 0) s.until = position + 500 * 48;
+            Live s = new Live(++nextId, delay, block, position - historyFrames);
+            streams.add(s);
+            for (short[] h : history) encode(s, h);
+        }
+
+        void push(short[] pcm) throws IOException {
+            List<Live> kept = new ArrayList<>();
+            for (Live s : streams) {
+                if (s.until >= 0 && position >= s.until) continue;
+                kept.add(s);
+                encode(s, pcm);
             }
-            return pcm;
+            streams.clear();
+            streams.addAll(kept);
+            position += pcm.length / 2;
+            history.add(pcm);
+            int frames = 0;
+            for (short[] h : history) frames += h.length / 2;
+            while (frames - history.get(0).length / 2 >= 4800) frames -= history.remove(0).length / 2;
+        }
+
+        private void encode(Live s, short[] pcm) throws IOException {
+            System.arraycopy(pcm, 0, s.pending, s.pendingLength, pcm.length);
+            s.pendingLength += pcm.length;
+            while (s.pendingLength >= 2 * s.block) {
+                short[] block = Arrays.copyOf(s.pending, 2 * s.block);
+                System.arraycopy(s.pending, 2 * s.block, s.pending, 0, s.pendingLength - 2 * s.block);
+                s.pendingLength -= 2 * s.block;
+                byte[] record = tagged(AudioReceiver.TAG_AAC, s.id, s.stamp, toBytes(block));
+                s.stamp += s.block;
+                receiver.add(record, 0, record.length);
+            }
         }
     }
 
+    /** A steady 1 kHz tone that stops and starts at irregular moments. */
+    static short burst(long frame) {
+        if ((frame / 7919) % 3 == 0) return 0;
+        return (short) Math.round(8000 * Math.sin(2 * Math.PI * 1000 * frame / 48000.0));
+    }
+
     /**
-     * Mirrors TestAudioReceiverSwitchesWithoutAGap: a chirp streamed through several tier
-     * switches, with different codec delays and to 24 kHz mono and back, must play with neither a
-     * gap nor a jump.
+     * Mirrors TestAudioReceiverSwitchesInSilenceAndSteadyTones: switches between stand-in codecs
+     * of different delays and block sizes land in silence and mid-tone, where matching by sound
+     * cannot tell one cycle from the next. The first stream has no delay, so played frame i must
+     * be source frame i, across every switch.
      */
     @Test
-    public void switchesWithoutAGap() throws IOException {
-        int[][] tiers = {{48000, 2, 1024}, {48000, 2, 2600}, {24000, 1, 700}, {48000, 2, 0}};
+    public void switchesAtTheStamps() throws IOException {
+        int[][] codecs = {{0, 960}, {1024, 1024}, {0, 1024}, {2048, 1024}, {0, 960}, {3000, 512}, {0, 1024}};
         List<Short> played = new ArrayList<>();
-        Map<Integer, int[]> formats = new HashMap<>();
-        int[] current = new int[1];
         List<PassThrough> decoders = new ArrayList<>();
         AudioReceiver receiver = new AudioReceiver((tag, data, offset, length) -> {
-            int[] f = formats.get(current[0]);
-            PassThrough decoder = new PassThrough(f[0], f[1]);
+            PassThrough decoder = new PassThrough(48000, 2);
             decoders.add(decoder);
             return decoder;
         }, (samples, offset, length) -> {
             for (int i = 0; i < length; i++) played.add(samples[offset + i]);
         });
-        List<String> switches = new ArrayList<>();
-        receiver.switchListener = (p, held, fresh, start, continueAt, fade) ->
-                switches.add("played=" + p + " held=" + held + " fresh=" + fresh + " start=" + start + " continueAt=" + continueAt);
-
-        final class Live {
-            final int id;
-            final FakeCodec codec;
-            int until = -1;
-
-            Live(int id, FakeCodec codec) {
-                this.id = id;
-                this.codec = codec;
-            }
-        }
-        List<Live> streams = new ArrayList<>();
-        int chunk = 480;
-        int total = 48000 * 6;
-        int switchEvery = 48000;
-        int overlap = 500 * 48;
+        List<Boolean> stalls = new ArrayList<>();
+        receiver.switchListener = (at, oldStart, freshStart, freshFirst, freshEnd, fade, stalled) -> stalls.add(stalled);
+        Sender sender = new Sender(receiver);
+        int every = 20160;
+        int total = every * (codecs.length + 1);
         int next = 0;
-        for (int frame = 0; frame < total; frame += chunk) {
-            if (frame % switchEvery == 0 && next < tiers.length) {
-                int[] f = tiers[next];
-                int id = next + 1;
-                formats.put(id, f);
-                for (Live s : streams) if (s.until < 0) s.until = frame + overlap;
-                streams.add(new Live(id, new FakeCodec(f[0], f[1], f[2])));
+        for (int frame = 0; frame < total; frame += 480) {
+            if (frame % every == 0 && next < codecs.length) {
+                sender.open(codecs[next][0], codecs[next][1]);
                 next++;
             }
-            short[] pcm = tone(frame, chunk);
-            List<Live> kept = new ArrayList<>();
-            for (Live s : streams) {
-                if (s.until >= 0 && frame >= s.until) continue;
-                kept.add(s);
-                current[0] = s.id;
-                byte[] record = tagged(AudioReceiver.TAG_AAC, s.id, frame, toBytes(s.codec.encode(pcm)));
-                receiver.add(record, 0, record.length);
-            }
-            streams = kept;
+            short[] pcm = new short[2 * 480];
+            for (int i = 0; i < 480; i++) pcm[2 * i] = pcm[2 * i + 1] = burst(frame + i);
+            sender.push(pcm);
         }
-        // Late records of an older stream are ignored.
-        byte[] late = tagged(AudioReceiver.TAG_AAC, 1, total, toBytes(tone(0, chunk)));
-        int before = played.size();
-        receiver.add(late, 0, late.length);
-        assertEquals(before, played.size());
-        assertEquals(4, receiver.currentStream());
-        assertEquals(switches.toString(), 3, switches.size());
-        assertTrue("old decoders are closed", decoders.get(0).closed && decoders.get(1).closed && decoders.get(2).closed);
-
+        assertEquals(codecs.length - 1, stalls.size());
+        assertFalse("a switch missed its moment: " + stalls, stalls.contains(true));
+        assertEquals(codecs.length, receiver.currentStream());
+        assertTrue("old decoders are closed", decoders.get(0).closed && decoders.get(1).closed);
         int frames = played.size() / 2;
-        assertTrue("played " + frames + " frames of " + total + ": audio was lost", frames >= total - 6000);
-        double maxStep = 2 * Math.PI * (300 + 80 * 6) / 48000.0 * 9000; // the chirp's largest natural step
-        double worst = 0;
-        for (int i = 4001; i < frames; i++) {
-            double step = Math.abs(played.get(2 * i) - (double) played.get(2 * (i - 1)));
-            worst = Math.max(worst, step);
+        assertTrue("played " + frames + " of " + total, frames >= total - 12000);
+        for (int i = 0; i < frames; i++) {
+            int difference = played.get(2 * i) - burst(i);
+            if (Math.abs(difference) > 1) fail("frame " + i + " is " + played.get(2 * i) + ", source " + burst(i) + ": the sound moved");
         }
-        assertTrue("a switch was audible: a step of " + worst + " against the tone's " + maxStep + "; " + switches,
-                worst <= maxStep * 2.5);
     }
 
+    /** Lost records leave silence where they were; the sound after them stays at its stamps. */
     @Test
-    public void silentSwitchCutsAtTheEndOfTheHeldSound() throws IOException {
-        Map<Integer, int[]> formats = new HashMap<>();
-        formats.put(1, new int[]{48000, 2});
-        formats.put(2, new int[]{24000, 1});
-        int[] current = new int[1];
-        List<Integer> continueAts = new ArrayList<>();
-        int[] playedFrames = new int[1];
-        AudioReceiver receiver = new AudioReceiver((tag, data, offset, length) -> {
-            int[] f = formats.get(current[0]);
-            return new PassThrough(f[0], f[1]);
-        }, (samples, offset, length) -> playedFrames[0] += length / 2);
-        receiver.switchListener = (p, held, fresh, start, continueAt, fade) -> {
-            assertEquals(AudioReceiver.SILENT, start);
-            continueAts.add(continueAt);
-        };
-        for (int frame = 0; frame < 48000; frame += 480) {
-            current[0] = 1;
-            byte[] a = tagged(AudioReceiver.TAG_AAC, 1, frame, new byte[480 * 4]);
-            receiver.add(a, 0, a.length);
-            if (frame >= 24000) {
-                current[0] = 2;
-                byte[] b = tagged(AudioReceiver.TAG_AAC, 2, frame, new byte[240 * 2]);
-                receiver.add(b, 0, b.length);
-            }
+    public void keepsLostRecordsInPlace() throws IOException {
+        List<Short> played = new ArrayList<>();
+        AudioReceiver receiver = new AudioReceiver((tag, data, offset, length) -> new PassThrough(48000, 2),
+                (samples, offset, length) -> {
+                    for (int i = 0; i < length; i++) played.add(samples[offset + i]);
+                });
+        for (int frame = 0; frame < 96000; frame += 960) {
+            if (frame >= 48000 && frame < 48000 + 9600) continue; // lost
+            short[] pcm = new short[2 * 960];
+            for (int i = 0; i < 960; i++) pcm[2 * i] = pcm[2 * i + 1] = burst(frame + i);
+            byte[] record = tagged(AudioReceiver.TAG_AAC, 1, frame, toBytes(pcm));
+            receiver.add(record, 0, record.length);
         }
-        assertEquals(1, continueAts.size());
-        assertEquals(2, receiver.currentStream());
-        assertEquals(AudioReceiver.MATCH + AudioReceiver.SLACK, (int) continueAts.get(0)); // the played history's length
+        for (int i = 0; i < played.size() / 2; i++) {
+            boolean lost = i >= 48000 && i < 48000 + 9600;
+            short want = lost ? 0 : burst(i);
+            if (played.get(2 * i) != want) fail("frame " + i + " is " + played.get(2 * i) + ", want " + want);
+        }
     }
 
     @Test
@@ -338,79 +318,107 @@ public class AudioReceiverTest {
     }
 
     /**
-     * Replays the decoded streams the Go sweep test recorded (run it with DESKFERRY_AUDIO_DUMP
-     * set) and checks every switch keeps the sweep in place. Skipped without the recording.
+     * Replays the decoded streams the Go sweep test recorded with their stamps (run it with
+     * DESKFERRY_AUDIO_DUMP set) and checks every switch keeps the sweep in place, also when each
+     * stream's first codec frame is dropped, as decoders that discard priming do. Skipped
+     * without the recording.
      */
     @Test
     public void replayedRealSwitchesKeepTheSoundInPlace() throws IOException {
         String path = System.getenv("DESKFERRY_AUDIO_DUMP");
         org.junit.Assume.assumeTrue("set DESKFERRY_AUDIO_DUMP to a recording", path != null && !path.isEmpty());
-        java.nio.ByteBuffer dump = java.nio.ByteBuffer.wrap(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(path)))
-                .order(java.nio.ByteOrder.LITTLE_ENDIAN);
-        short[][] pending = new short[1][];
-        List<Short> played = new ArrayList<>();
-        AudioReceiver receiver = new AudioReceiver((tag, data, offset, length) -> new AudioReceiver.StreamDecoder() {
-            @Override
-            public AudioReceiver.Decoded decode(int t, byte[] d, int o, int l) {
-                return new AudioReceiver.Decoded(pending[0], 48000, 2);
-            }
+        byte[] bytes = java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(path));
+        for (boolean dropFirst : new boolean[]{false, true}) {
+            java.nio.ByteBuffer dump = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            short[][] pending = new short[1][];
+            long[] pendingStamp = new long[1];
+            List<Short> played = new ArrayList<>();
+            AudioReceiver receiver = new AudioReceiver((tag, data, offset, length) -> new AudioReceiver.StreamDecoder() {
+                boolean first = true;
 
-            @Override
-            public void close() {}
-        }, (samples, offset, length) -> {
-            for (int i = 0; i < length; i++) played.add(samples[offset + i]);
-        });
-        List<Integer> starts = new ArrayList<>();
-        receiver.switchListener = (p, held, fresh, start, continueAt, fade) -> starts.add(start);
-        while (dump.remaining() > 0) {
-            int id = dump.getShort() & 0xFFFF;
-            short[] pcm = new short[dump.getInt()];
-            dump.asShortBuffer().get(pcm);
-            dump.position(dump.position() + 2 * pcm.length);
-            pending[0] = pcm;
-            byte[] record = tagged(AudioReceiver.TAG_AAC, id, 0, new byte[1]);
-            receiver.add(record, 0, record.length);
-        }
-        double[] mono = new double[played.size() / 2];
-        for (int i = 0; i < mono.length; i++) mono[i] = (played.get(2 * i) + (double) played.get(2 * i + 1)) / 2;
-        int position = 0;
-        double best = -2;
-        for (int o = 0; o < 4 * 48000; o++) {
-            double c = sweepScore(mono, 12000, o);
-            if (c > best) {
-                best = c;
-                position = o;
+                @Override
+                public AudioReceiver.Decoded decode(int t, byte[] d, int o, int l, long stamp) {
+                    short[] pcm = pending[0];
+                    long at = pendingStamp[0];
+                    if (pcm.length > 0 && first) {
+                        // Only the stream's first decoded codec frame (at most 2048 frames at
+                        // 48 kHz) is priming.
+                        first = false;
+                        if (dropFirst) {
+                            int drop = Math.min(2048, pcm.length / 2);
+                            pcm = Arrays.copyOfRange(pcm, 2 * drop, pcm.length);
+                            at += drop;
+                        }
+                    }
+                    return new AudioReceiver.Decoded(pcm, 48000, 2, at);
+                }
+
+                @Override
+                public void close() {}
+            }, (samples, offset, length) -> {
+                for (int i = 0; i < length; i++) played.add(samples[offset + i]);
+            });
+            List<Boolean> stalls = new ArrayList<>();
+            List<String> log = new ArrayList<>();
+            receiver.switchListener = (at, oldStart, freshStart, freshFirst, freshEnd, fade, stalled) -> {
+                stalls.add(stalled);
+                log.add(at + "/" + freshStart + "/" + freshFirst + "/" + freshEnd + (stalled ? "!" : ""));
+            };
+            int records = 0;
+            while (dump.remaining() > 0) {
+                records++;
+                int id = dump.getShort() & 0xFFFF;
+                long stamp = dump.getLong();
+                short[] pcm = new short[dump.getInt()];
+                dump.asShortBuffer().get(pcm);
+                dump.position(dump.position() + 2 * pcm.length);
+                pending[0] = pcm;
+                pendingStamp[0] = stamp;
+                byte[] record = tagged(AudioReceiver.TAG_AAC, id, stamp, new byte[1]);
+                receiver.add(record, 0, record.length);
             }
-        }
-        int worst = 0;
-        for (int at = 12000; at + 2400 <= mono.length; at += 960) {
-            int found = position;
-            double score = -2;
-            for (int o = position - 8; o <= position + 8; o++) {
-                double c = sweepScore(mono, at, o);
-                if (c > score) {
-                    score = c;
-                    found = o;
+            double[] mono = new double[played.size() / 2];
+            for (int i = 0; i < mono.length; i++) mono[i] = (played.get(2 * i) + (double) played.get(2 * i + 1)) / 2;
+            int position = 0;
+            double best = -2;
+            for (int o = 0; o < 4 * 48000; o++) {
+                double c = sweepScore(mono, 12000, o);
+                if (c > best) {
+                    best = c;
+                    position = o;
                 }
             }
-            if (score < 0.9) {
-                for (int o = position - 6000; o <= position + 6000; o++) {
+            int worst = 0;
+            for (int at = 12000; at + 2400 <= mono.length; at += 960) {
+                int found = position;
+                double score = -2;
+                for (int o = position - 8; o <= position + 8; o++) {
                     double c = sweepScore(mono, at, o);
                     if (c > score) {
                         score = c;
                         found = o;
                     }
                 }
+                if (score < 0.9) {
+                    for (int o = position - 6000; o <= position + 6000; o++) {
+                        double c = sweepScore(mono, at, o);
+                        if (c > score) {
+                            score = c;
+                            found = o;
+                        }
+                    }
+                }
+                worst = Math.max(worst, Math.abs(found - position));
+                position = found;
             }
-            worst = Math.max(worst, Math.abs(found - position));
-            position = found;
+            String run = dropFirst ? "first frames dropped: " : "";
+            assertEquals(run + "switches after " + records + " records, current " + receiver.currentStream() + ": " + log, 16, stalls.size());
+            assertFalse(run + "a switch missed its moment: " + stalls, stalls.contains(true));
+            // Low tiers' coding noise moves the estimate by a few frames; a misaligned switch
+            // moves it by hundreds.
+            assertTrue(run + "played " + mono.length + " frames; the sound moved by up to " + worst + " frames",
+                    worst <= 8 && mono.length > 48000 * 20);
         }
-        // Every switch found where the new stream continues (the recording switches 16 times).
-        assertEquals(16, starts.size());
-        for (int start : starts) assertTrue("a switch did not line up: " + starts, start != AudioReceiver.NO_MATCH && start != AudioReceiver.SILENT);
-        // Low tiers' coding noise moves the estimate by a few frames; a misaligned switch moves
-        // it by hundreds.
-        assertTrue("played " + mono.length + " frames; the sound moved by up to " + worst + " frames", worst <= 8 && mono.length > 48000 * 20);
     }
 
     /** Normalised correlation of 2400 played frames from {@code at} with the Go test's sweep. */

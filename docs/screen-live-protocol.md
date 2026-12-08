@@ -132,7 +132,7 @@ All integers are big-endian and unsigned unless marked signed.
 | `0x11` | rects | `count(2)` then per rect `x(2) y(2) w(2) h(2) enc(1) len(4) data(len)` |
 | `0x12` | frame end | `seq(8) flags(1)`; flag `1` = lossless (no lossy pixels remain), `2` = settled (no change pending) |
 | `0x14` | audio | one or more ADTS AAC-LC frames of the Work PC's sound, 48000 Hz stereo, 128 kbit/s; sent to clients that listed `"audio"` in `features` but no `audio_codecs`, until they turn it off |
-| `0x17` | tagged audio | adaptive audio for clients that listed `audio_codecs`: `tag(1) stream(2) position(8) data` (see Adaptive audio) |
+| `0x17` | tagged audio | adaptive audio for clients that listed `audio_codecs`: `tag(1) stream(2) stamp(8) data` (see Adaptive audio) |
 | `0x13` | cursor | `x(4, signed) y(4, signed) visible(1) shape_id(4) hot_x(2) hot_y(2) png_len(4) png` ; `png_len` is 0 when the shape is unchanged |
 | `0x20` | message | UTF-8 JSON message (below) |
 | `0x7E` | ping | any bytes |
@@ -252,33 +252,42 @@ next tier needs no more than two thirds of the share. `status` reports the
 tier as `audio_tier`.
 
 Tagged audio records (`0x17`) replace `0x14` for such clients:
-`tag(1) stream(2) position(8) data`, big-endian.
+`tag(1) stream(2) stamp(8) data`, big-endian.
 
 - `stream` numbers the encoder that made the record; it changes with the tier.
-- `position` counts 48 kHz frames of the Work PC's sound since audio started,
-  at the start of the PCM that produced the data (codec delays not included).
+- `stamp` is the moment of the Work PC's sound, in 48 kHz frames since audio
+  started, of the first sample the record's data decodes to (since 0.19.0;
+  before, the start of the PCM that produced it). A stream's first decoded
+  sample is its first input frame minus its encoder's delay (none for FLAC
+  and Windows' AAC encoder; the 1024-sample priming frame for DeskFerry's AAC
+  encoder, 1024, 1536 or 2048 frames at 48 kHz for 48, 32 and 24 kHz), and
+  each record advances by the samples it decodes to (960 per FLAC frame, 1024
+  at the stream's rate per ADTS frame). Every stream shares this clock, and
+  `TestTierStampsMatchTheSound` checks it against Windows' decoders.
 - Tags: `1` ADTS AAC-LC frames (rate and channels in each header); `3` a FLAC
   stream's config, `fLaC` plus a STREAMINFO block with the last-metadata flag,
   sent first on each FLAC stream; `4` one FLAC frame.
 
-Switching cannot be heard: when the tier changes, the Work PC keeps the old
-stream going for 500 ms beside the new one (400 ms before 0.18.3). Streams
-reach the client with different delays — their codecs' own (none for FLAC and
-Windows' AAC, 1024 frames for DeskFerry's AAC at 48 kHz, 1536 at 32 kHz, 2048
-at 24 kHz) plus the frames encoders and decoders wait for — so a new stream
-can run up to about 80 ms ahead of or behind the old one. The client always
-holds back 90 ms of decoded sound. Once it has decoded 280 ms of the new
-stream it finds where the new stream continues what it played, by normalised
-cross-correlation (at least 0.8) of 100 ms of played and held sound ending
-100 ms before the newest, so a new stream that is behind has it too, against
-the whole new stream (both resampled to 48 kHz stereo). It then crossfades
-from the held old sound into the new stream over 20 ms (raised cosine) and
-drops the old stream. When nothing matches yet (the new stream's codec may
-still be warming up), it keeps playing the old stream and tries again every
-20 ms of new sound, until the new stream has 500 ms or the old one stops
-arriving. When the sound is too quiet to line up, or nothing matched by then,
-it cuts at the end of the held sound, which is inaudible in silence.
-Records of an older stream arriving after the switch are ignored.
+Switching cannot be heard: when the tier changes, the Work PC starts the new
+stream with the last 100 ms of sound (so its codec has warmed up by the
+switch point) and keeps the old stream going for 500 ms beside it. Streams
+reach the client up to about 80 ms apart (a codec's own delay plus the frames
+encoders and decoders wait for), so the client always holds back 90 ms of
+decoded sound. It knows the stamp of every decoded sample: from the record's
+stamp, counting samples, where the decoder outputs every sample (Windows'
+Media Foundation, DeskFerry's FLAC decoder), or from the decoder's output
+timestamps, where it may drop a stream's priming (WebCodecs on macOS,
+MediaCodec on Android; the record's stamp goes in as the timestamp). As soon
+as the new stream has decoded the moment of the first held-back sample (at
+least 2048 frames past its first stamp, its codec's priming) and the 20 ms
+after it, the client crossfades from the held old sound into the new stream
+at exactly that moment (raised cosine) and drops the old stream, in silence
+and in steady tones alike. If the old stream stops before that (200 ms of the
+new stream arrive without it), the client continues the new stream from its
+first ready moment. A record stamped more than 4096 frames past where its
+stream's sound ends means records were lost; the client fills the gap with
+silence so the stream stays at its stamps. Records of an older stream
+arriving after the switch are ignored.
 `internal/screenview/live_audio_tiers.go` (`AudioReceiver`) is the reference
 implementation; viewers convert every tier to 48 kHz stereo before mixing,
 so the output device never changes.

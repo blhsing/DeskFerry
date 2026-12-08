@@ -6,8 +6,9 @@ package screenview
 // a newer one starts.
 type testAudioSender struct {
 	add func(record []byte) error
-	// before, when set, hears which stream the next record belongs to.
-	before   func(id uint16)
+	// before, when set, hears which stream the next record belongs to and
+	// its stamp.
+	before   func(id uint16, stamp int64)
 	overlap  int
 	position int64
 	history  []byte
@@ -31,10 +32,11 @@ func (s *testAudioSender) send(stream *testSenderStream, records [][]byte) error
 		if len(record) < 2 {
 			continue
 		}
+		stamp := stream.stamper.stamp(record)
 		if s.before != nil {
-			s.before(stream.id)
+			s.before(stream.id, stamp)
 		}
-		if err := s.add(taggedRecord(stream.id, stream.stamper.stamp(record), record)); err != nil {
+		if err := s.add(taggedRecord(stream.id, stamp, record)); err != nil {
 			return err
 		}
 	}

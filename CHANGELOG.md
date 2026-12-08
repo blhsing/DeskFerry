@@ -1,5 +1,10 @@
 # Release Notes
 
+## 0.19.0 - 2026-12-08
+
+- Switch sound qualities by timestamps. Every audio record now carries the moment of the Work PC's sound it decodes to (in 48 kHz frames, after the encoder's own delay), and a new stream starts with the last 100 ms of sound so its codec has warmed up by the switch point. The Windows, macOS and Android viewers know the moment of every decoded sample (macOS and Android from their decoders' timestamps, which also covers decoders that drop a codec's start-up samples) and crossfade at exactly the moment the old stream's held-back sound starts, as soon as the new stream has decoded it. 0.18.3 lined streams up by matching their waveforms, which failed in quiet passages and could pick the wrong cycle of a steady tone, and on GitHub's Windows build its test missed several switches. Now every switch lands on the same sample in silence, in steady tones and in music, usually within about 100 ms instead of 280 ms, with almost no processing. Lost records leave silence in their place instead of shifting the sound. Work PCs and viewers must both run 0.19.0: an older viewer still switches by matching sound, and a newer viewer cannot line up an older Work PC's streams.
+- Includes 0.18.3, which was tagged but not published.
+
 ## 0.18.3 - 2026-12-08
 
 - Send files copied on the Work PC in Explorer and other programs that hand over clipboard data only when it is asked for. Windows gives such copies to LocalSystem, the account the capture helper runs as, as empty, so they never reached the viewer. While it runs as LocalSystem, the helper now reads and writes the clipboard through a small process it starts as the signed-in user in the same session (`DeskFerry.exe -clipboard-user-helper`), and opens copied files through it too, so files on the user's mapped drives can be sent. If that process cannot start, for example with nobody signed in, the helper uses the clipboard itself as before. Only the Work PC changes.

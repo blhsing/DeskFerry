@@ -9,7 +9,6 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Arrays;
-import java.util.List;
 
 /**
  * Decodes one adaptive audio stream with MediaCodec: AAC-LC configured from the first ADTS
@@ -28,9 +27,10 @@ final class MediaCodecAudioDecoder implements AudioReceiver.StreamDecoder {
     private int rate;
     private int channels;
     private boolean floatOutput;
-    private long pts;
     private short[] collected = new short[4096];
     private int collectedLength;
+    /** The presentation time of the first output collected by this decode, or -1. */
+    private long collectedPts;
 
     /** Opens a decoder for a stream from its first record. */
     static AudioReceiver.StreamDecoder open(int tag, byte[] data, int offset, int length) throws IOException {
@@ -71,27 +71,37 @@ final class MediaCodecAudioDecoder implements AudioReceiver.StreamDecoder {
     }
 
     @Override
-    public AudioReceiver.Decoded decode(int tag, byte[] data, int offset, int length) throws IOException {
+    public AudioReceiver.Decoded decode(int tag, byte[] data, int offset, int length, long stamp) throws IOException {
         collectedLength = 0;
+        collectedPts = -1;
         try {
             if (tag == AudioReceiver.TAG_AAC) {
-                List<byte[]> frames = AdtsFrames.split(data, offset, length);
-                for (byte[] frame : frames) {
+                // Each ADTS frame decodes to 1024 samples at its rate: stamp them one after
+                // another in 48 kHz frames, carried through MediaCodec as presentation times.
+                long frames48 = 0;
+                for (byte[] frame : AdtsFrames.split(data, offset, length)) {
                     AdtsFrames.Header header = AdtsFrames.parse(frame, 0, frame.length);
-                    feed(frame, 0, frame.length, header == null ? 21_333 : header.durationUs());
+                    feed(frame, 0, frame.length, toUs(stamp + frames48));
+                    frames48 += header == null ? 1024 : 1024L * AudioReceiver.OUTPUT_RATE / header.sampleRate;
                 }
             } else if (tag == AudioReceiver.TAG_FLAC) {
-                feed(data, offset, length, 20_000);
+                feed(data, offset, length, toUs(stamp));
             } // TAG_FLAC_CONFIG configured the codec already.
             drain(0);
         } catch (IllegalStateException ex) {
             throw new IOException("audio decoder failed: " + ex.getMessage(), ex);
         }
         if (collectedLength == 0) return AudioReceiver.Decoded.EMPTY;
-        return new AudioReceiver.Decoded(Arrays.copyOf(collected, collectedLength), rate, channels);
+        long first = collectedPts < 0 ? AudioReceiver.NO_STAMP : Math.round(collectedPts * (double) AudioReceiver.OUTPUT_RATE / 1e6);
+        return new AudioReceiver.Decoded(Arrays.copyOf(collected, collectedLength), rate, channels, first);
     }
 
-    private void feed(byte[] data, int offset, int length, long durationUs) {
+    /** A stamp (48 kHz frames; never negative in practice) as microseconds. */
+    private static long toUs(long frames48) {
+        return Math.max(0, Math.round(frames48 * 1e6 / AudioReceiver.OUTPUT_RATE));
+    }
+
+    private void feed(byte[] data, int offset, int length, long pts) {
         int index = codec.dequeueInputBuffer(CODEC_TIMEOUT_US);
         if (index < 0) {
             drain(0);
@@ -106,7 +116,6 @@ final class MediaCodecAudioDecoder implements AudioReceiver.StreamDecoder {
         input.clear();
         input.put(data, offset, length);
         codec.queueInputBuffer(index, 0, length, pts, 0);
-        pts += durationUs;
         drain(2_000);
     }
 
@@ -127,6 +136,7 @@ final class MediaCodecAudioDecoder implements AudioReceiver.StreamDecoder {
             try {
                 ByteBuffer output = codec.getOutputBuffer(index);
                 if (output != null && info.size > 0) {
+                    if (collectedPts < 0) collectedPts = info.presentationTimeUs;
                     output.position(info.offset);
                     output.limit(info.offset + info.size);
                     output.order(ByteOrder.LITTLE_ENDIAN);

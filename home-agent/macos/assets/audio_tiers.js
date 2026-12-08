@@ -4,9 +4,11 @@
 // (see "Adaptive audio" in docs/screen-live-protocol.md) become one
 // continuous 48 kHz stereo stream. Each stream (one per quality tier) is
 // decoded on its own; when the Work PC switches tiers it sends the old and
-// the new stream side by side for a while, and the receiver lines the new
-// stream up with what it played by their sound and crossfades, so the
-// switch cannot be heard. A port of AudioReceiver in
+// the new stream side by side for a while. Every record is stamped with the
+// moment of the Work PC's sound it decodes to, and the decoder hands that
+// moment back with its output, so the receiver crossfades from the old
+// stream into the new one at the same moment and the switch cannot be
+// heard. A port of AudioReceiver in
 // internal/screenview/live_audio_tiers.go; samples here are Float32 in
 // [-1, 1], interleaved stereo.
 
@@ -14,24 +16,17 @@
   const OUTPUT_RATE = 48000;
   const TAG_AAC = 1, TAG_FLAC_CONFIG = 3, TAG_FLAC = 4;
   const RECORD_HEADER = 11;
-  // Tiers reach the viewer with different delays (their codecs' own plus the
-  // frames encoders and decoders wait for), so a new stream can run up to
-  // about 80 ms ahead of or behind the old one; see AudioReceiver in
+  // Streams reach the viewer up to about 80 ms apart (a codec's own delay
+  // plus the frames encoders and decoders wait for); see AudioReceiver in
   // internal/screenview/live_audio_tiers.go for the measurements.
   const HOLD = 4320;     // frames held back (90 ms), enough to crossfade into a stream that is behind
-  const MATCH = 4800;    // 100 ms of played sound matched against a new stream
-  const SLACK = 4800;    // the matched sound ends 100 ms before the newest, so a stream that is behind has it
-  const NEED = 13440;    // 280 ms of a new stream decoded before switching
-  const RETRY = 960;     // how much more of the new stream to wait for when it did not match yet
-  const GIVE_UP = 24000; // stop waiting for a match after 500 ms of the new stream
-  const MATCH_SCORE = 0.8;
   const FADE = 960;      // 20 ms raised-cosine crossfade
-  const NO_MATCH = 'no-match', SILENT = 'silent'; // alignStreams results that are not a frame
-  // Below this mean square (the reference's 100 in 16-bit units) the sound
-  // is too quiet to line up.
-  const QUIET = 100 / (32768 * 32768);
+  const WARMUP = 2048;   // a new stream's first frames may hold its codec's priming
+  const RESYNC = 4096;   // a stamp this far past a stream's end means records were lost
+  const STALLED = 9600;  // new-stream frames after the old one stopped before switching anyway
 
-  // parseAudioRecord splits a tagged record: tag(1) stream(2) position(8) data.
+  // parseAudioRecord splits a tagged record: tag(1) stream(2) stamp(8) data;
+  // the stamp (position) is the Work PC's 48 kHz frame its data decodes to.
   function parseAudioRecord(bytes) {
     const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
     if (data.length < RECORD_HEADER) return null;
@@ -83,36 +78,6 @@
     return out;
   }
 
-  // alignStreams returns the frame of candidate where reference starts, by
-  // normalised cross-correlation of their mono mixes over the match frames of
-  // reference that end slack frames before its end; NO_MATCH when they do not
-  // match, SILENT when the sound is too quiet to line up.
-  function alignStreams(reference, candidate, match, slack) {
-    match = match || MATCH;
-    slack = slack === undefined ? SLACK : slack;
-    const ref = monoMix(reference), cand = monoMix(candidate);
-    const end = ref.length - slack;
-    if (end <= 0 || cand.length < match) return NO_MATCH;
-    const offset = Math.max(0, end - match);
-    const window = ref.subarray(offset, end), n = window.length;
-    let windowEnergy = 0;
-    for (let i = 0; i < n; i++) windowEnergy += window[i] * window[i];
-    if (windowEnergy < n * QUIET) return SILENT;
-    // Running energy of the candidate under the window.
-    let energy = 0;
-    for (let i = 0; i < n; i++) energy += cand[i] * cand[i];
-    let best = NO_MATCH, bestScore = MATCH_SCORE;
-    for (let lag = 0; lag + n <= cand.length; lag++) {
-      if (lag > 0) energy += cand[lag + n - 1] * cand[lag + n - 1] - cand[lag - 1] * cand[lag - 1];
-      if (energy <= 0) continue;
-      let dot = 0;
-      for (let i = 0; i < n; i++) dot += window[i] * cand[lag + i];
-      const score = dot / Math.sqrt(windowEnergy * energy);
-      if (score > bestScore) { best = lag; bestScore = score; }
-    }
-    return best === NO_MATCH ? NO_MATCH : best - offset;
-  }
-
   // crossfade mixes fade frames of old (from its start) into fresh (from
   // frame continueAt) with a raised-cosine curve.
   function crossfade(old, fresh, continueAt, fade) {
@@ -137,32 +102,28 @@
 
   // AudioReceiver takes tagged records and plays a continuous stream.
   // openDecoder(tag, data, deliver) opens a stream's decoder from its first
-  // record and returns { decode(tag, data, position), close() }; the decoder
-  // calls deliver(interleaved48kStereo) with decoded sound in order, possibly
-  // later (WebCodecs decodes asynchronously), and deliver(null) when it
-  // fails. output(interleaved48kStereo) plays sound.
+  // record and returns { decode(tag, data, stamp), close() }; the decoder
+  // calls deliver(interleaved48kStereo, stamp) with decoded sound in order,
+  // possibly later (WebCodecs decodes asynchronously), where stamp is the
+  // Work PC's 48 kHz frame of its first sample (from the decoder's output
+  // timestamp; omitted, the sound follows on from the last), and
+  // deliver(null) when it fails. output(interleaved48kStereo) plays sound.
   class AudioReceiver {
     constructor(openDecoder, output, options) {
       const settings = options || {};
       this.openDecoder = openDecoder;
       this.output = output;
       this.hold = settings.hold || HOLD;
-      this.match = settings.match || MATCH;
-      this.need = settings.need || NEED;
-      this.slack = settings.slack === undefined ? SLACK : settings.slack;
       this.fade = settings.fade || FADE;
-      this.nextTry = this.need;
-      this.oldReceived = 0;
       this.onSwitch = settings.onSwitch || null;
       this.current = null;
       this.next = null;
-      this.played = new Float32Array(0);
+      this.freshWhenOldGrew = 0;
     }
 
     close() {
       for (const stream of [this.current, this.next]) if (stream) this.closeStream(stream);
       this.current = null; this.next = null;
-      this.played = new Float32Array(0);
     }
 
     closeStream(stream) {
@@ -179,9 +140,9 @@
       else if (this.next && id === this.next.id) stream = this.next;
       else if (this.current && streamBefore(id, this.current.id)) return false; // an old stream's last records
       else {
-        stream = { id, decoder: null, pcm: new Float32Array(0), received: 0, closed: false, failed: false };
+        stream = { id, decoder: null, pcm: new Float32Array(0), first: position, start: position, started: false, closed: false, failed: false };
         try {
-          stream.decoder = this.openDecoder(tag, data, pcm => this.deliver(stream, pcm));
+          stream.decoder = this.openDecoder(tag, data, (pcm, stamp) => this.deliver(stream, pcm, stamp));
         } catch (error) {
           stream.decoder = null;
         }
@@ -190,7 +151,7 @@
         else {
           if (this.next) this.closeStream(this.next);
           this.next = stream;
-          this.nextTry = this.need;
+          this.freshWhenOldGrew = 0;
         }
       }
       if (stream.failed || stream.closed) return false;
@@ -198,7 +159,7 @@
       return true;
     }
 
-    deliver(stream, pcm) {
+    deliver(stream, pcm, stamp) {
       if (stream.closed || (stream !== this.current && stream !== this.next)) return;
       if (pcm === null) {
         // A failed current stream is forgotten so its next record opens a
@@ -211,10 +172,24 @@
         return;
       }
       if (pcm.length) {
+        const end = stream.start + stream.pcm.length / 2;
+        if (!stream.started) {
+          stream.started = true;
+          if (typeof stamp === 'number') stream.start = stamp;
+        } else if (typeof stamp === 'number' && stamp - end > RESYNC) {
+          // Records were lost: keep the sound at its stamps with silence.
+          const gap = stamp - end;
+          if (gap > OUTPUT_RATE) {
+            stream.pcm = new Float32Array(0);
+            stream.start = stamp;
+          } else {
+            stream.pcm = concat(stream.pcm, new Float32Array(2 * gap));
+          }
+        }
         stream.pcm = concat(stream.pcm, pcm);
-        stream.received += pcm.length / 2;
+        if (stream === this.current && this.next) this.freshWhenOldGrew = this.next.pcm.length / 2;
       }
-      if (this.next && (this.current.failed || this.next.pcm.length / 2 >= this.nextTry)) this.switchStreams();
+      if (this.next) this.trySwitch();
       this.flush();
     }
 
@@ -226,44 +201,34 @@
       const hold = this.hold * 2;
       if (stream.pcm.length <= hold) return;
       const cut = stream.pcm.length - hold;
-      this.play(stream.pcm.slice(0, cut));
+      this.output(stream.pcm.slice(0, cut));
+      stream.start += cut / 2;
       stream.pcm = stream.pcm.slice(cut);
     }
 
-    play(samples) {
-      if (!samples.length) return;
-      const keep = (this.match + this.slack) * 2;
-      const played = concat(this.played, samples);
-      this.played = played.length > keep ? played.slice(played.length - keep) : played;
-      this.output(samples);
-    }
-
-    switchStreams() {
+    // trySwitch crossfades into the new stream at the stamp of the first
+    // sound held back, once the new stream has decoded that moment (past its
+    // codec's warm-up) and the crossfade after it.
+    trySwitch() {
       const old = this.current, fresh = this.next;
-      const playedFrames = this.played.length / 2;
+      if (!fresh.started) return;
       const held = old.failed ? new Float32Array(0) : old.pcm;
-      const start = alignStreams(concat(this.played, held), fresh.pcm, this.match, this.slack);
+      const freshEnd = fresh.start + fresh.pcm.length / 2;
       const fade = Math.min(this.fade, held.length / 2);
-      const freshFrames = fresh.pcm.length / 2;
-      const matched = typeof start === 'number' && start + playedFrames >= 0 && start + playedFrames + fade <= freshFrames;
-      let continueAt = matched ? start + playedFrames : 0;
-      const oldFlowing = this.nextTry === this.need || old.received > this.oldReceived;
-      if (!matched && start !== SILENT && !old.failed && freshFrames < GIVE_UP && oldFlowing) {
-        // Not lined up yet (the new stream may still be warming up, or be
-        // behind): keep playing the old stream and try again with more of
-        // the new one.
-        this.nextTry = freshFrames + RETRY;
-        this.oldReceived = old.received;
-        return;
+      const ready = Math.max(fresh.first + WARMUP, fresh.start);
+      const stalled = old.failed || fresh.pcm.length / 2 - this.freshWhenOldGrew >= STALLED;
+      let at = old.start;
+      if (!(at >= ready && at + fade <= freshEnd)) {
+        if (!stalled || ready + fade > freshEnd) return;
+        // The old stream stopped before the new one reached the moment:
+        // continue the new one from where it is ready.
+        at = Math.min(Math.max(at, ready), freshEnd - fade);
       }
-      if (!matched) {
-        // No usable match (for example silence): cut at the end of the held
-        // sound, which is inaudible in silence.
-        continueAt = Math.max(0, Math.min(freshFrames - fade, playedFrames));
-      }
-      if (this.onSwitch) this.onSwitch({ played: playedFrames, held: held.length / 2, fresh: freshFrames, start, continueAt, fade });
-      if (fade > 0) this.play(crossfade(held, fresh.pcm, continueAt, fade));
-      fresh.pcm = fresh.pcm.slice(2 * (continueAt + fade));
+      const offset = at - fresh.start;
+      if (this.onSwitch) this.onSwitch({ at, oldStart: old.start, freshStart: fresh.start, freshFirst: fresh.first, freshEnd, fade, stalled });
+      if (fade > 0) this.output(crossfade(held, fresh.pcm, offset, fade));
+      fresh.pcm = fresh.pcm.slice(2 * (offset + fade));
+      fresh.start = at + fade;
       this.closeStream(old);
       this.current = fresh; this.next = null;
     }
@@ -324,8 +289,8 @@
   }
 
   const api = {
-    OUTPUT_RATE, TAG_AAC, TAG_FLAC_CONFIG, TAG_FLAC, HOLD, MATCH, SLACK, NEED, FADE, NO_MATCH, SILENT,
-    parseAudioRecord, streamBefore, resampleToOutput, alignStreams, crossfade,
+    OUTPUT_RATE, TAG_AAC, TAG_FLAC_CONFIG, TAG_FLAC, HOLD, FADE, WARMUP,
+    parseAudioRecord, streamBefore, resampleToOutput, crossfade,
     AudioReceiver, flacStreamInfo, aacSpecificConfig, probeAudioCodecs
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

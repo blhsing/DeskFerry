@@ -6,8 +6,9 @@ import java.util.Arrays;
 /**
  * Turns tagged audio records (0x17, see "Adaptive audio" in docs/screen-live-protocol.md) into a
  * continuous 48 kHz stereo stream. It decodes each stream and, when the Work PC switches tiers,
- * lines the new stream up with the old one by their sound and crossfades, so the switch cannot
- * be heard. A port of {@code AudioReceiver} in internal/screenview/live_audio_tiers.go; kept free
+ * crossfades from the old stream into the new one at the same moment of the Work PC's sound, by
+ * the records' stamps (which MediaCodec carries through as presentation times), so the switch
+ * cannot be heard. A port of {@code AudioReceiver} in internal/screenview/live_audio_tiers.go; kept free
  * of Android APIs (decoders come from a factory) so it can be unit tested on the JVM. Not thread
  * safe: the audio player's thread owns it.
  */
@@ -23,35 +24,24 @@ final class AudioReceiver {
     /** One FLAC frame. */
     static final int TAG_FLAC = 4;
 
-    // Tiers reach the viewer with different delays (their codecs' own plus the frames encoders
-    // and decoders wait for), so a new stream can run up to about 80 ms ahead of or behind the
-    // old one. See the Go reference for the measurements behind these values.
+    // Streams reach the viewer up to about 80 ms apart (a codec's own delay plus the frames
+    // encoders and decoders wait for); see the Go reference for the measurements.
 
     /**
      * Decoded audio kept back (frames, 90 ms) so a switch can crossfade from it even into a new
      * stream that is behind.
      */
     static final int HOLD = 4320;
-    /** How much of the old stream is matched against the new one (frames, 100 ms). */
-    static final int MATCH = 4800;
-    /**
-     * How far before the old stream's newest audio the matched stretch ends (frames, 100 ms), so
-     * a new stream that is behind has it too.
-     */
-    static final int SLACK = 4800;
-    /** How much of the new stream must be decoded to switch (frames, 280 ms). */
-    static final int NEED = 13440;
-    /** How much more of the new stream to wait for when the streams did not match yet. */
-    static final int RETRY = 960;
-    /** When to stop waiting for a match (frames of the new stream, 500 ms). */
-    static final int GIVE_UP = 24000;
-    /** The normalised correlation a match needs. */
-    static final double MATCH_SCORE = 0.8;
     /** Crossfade length (frames, 20 ms). */
     static final int FADE = 960;
-    /** align() results that are not a frame. */
-    static final int NO_MATCH = Integer.MIN_VALUE;
-    static final int SILENT = Integer.MIN_VALUE + 1;
+    /** A new stream's first frames that may hold its codec's priming. */
+    static final int WARMUP = 2048;
+    /** A stamp this far past a stream's decoded end means records were lost. */
+    static final int RESYNC = 4096;
+    /** New-stream frames after the old one stopped before switching without the exact moment. */
+    static final int STALLED = 9600;
+    /** A Decoded whose decoder did not say which moment it holds. */
+    static final long NO_STAMP = Long.MIN_VALUE;
 
     /** One decoded piece of a stream. */
     static final class Decoded {
@@ -60,17 +50,25 @@ final class AudioReceiver {
         final short[] pcm;
         final int rate;
         final int channels;
+        /** The Work PC's 48 kHz frame of the first sample, or NO_STAMP. */
+        final long stamp;
 
         Decoded(short[] pcm, int rate, int channels) {
+            this(pcm, rate, channels, NO_STAMP);
+        }
+
+        Decoded(short[] pcm, int rate, int channels, long stamp) {
             this.pcm = pcm;
             this.rate = rate;
             this.channels = channels;
+            this.stamp = stamp;
         }
     }
 
     /** Decodes one stream's records. */
     interface StreamDecoder {
-        Decoded decode(int tag, byte[] data, int offset, int length) throws IOException;
+        /** Decodes one record whose sound starts at the Work PC's 48 kHz frame {@code stamp}. */
+        Decoded decode(int tag, byte[] data, int offset, int length, long stamp) throws IOException;
 
         void close();
     }
@@ -141,30 +139,34 @@ final class AudioReceiver {
         final StreamDecoder decoder;
         /** 48 kHz stereo, not yet played. */
         final Samples pcm = new Samples();
-        /** Frames decoded so far. */
-        long received;
+        /** The stamp of the stream's first record, and of pcm's first frame. */
+        final long first;
+        long start;
+        boolean started;
 
-        Stream(int id, StreamDecoder decoder) {
+        Stream(int id, StreamDecoder decoder, long first) {
             this.id = id;
             this.decoder = decoder;
+            this.first = first;
+            this.start = first;
+        }
+
+        long end() {
+            return start + pcm.frames();
         }
     }
 
-    /** Hears how each switch lined up; tests set it. */
+    /** Hears each switch: the moment it crossfaded at, and whether it had to skip ahead. */
     interface SwitchListener {
-        void switched(int played, int held, int fresh, int start, int continueAt, int fade);
+        void switched(long at, long oldStart, long freshStart, long freshFirst, long freshEnd, int fade, boolean stalled);
     }
 
     private final DecoderFactory factory;
     private final Output output;
     private Stream current;
     private Stream next;
-    /** The last MATCH + SLACK frames given to the output. */
-    private final Samples played = new Samples();
-    /** Frames of the new stream the next attempt to switch waits for. */
-    private int nextTry;
-    /** Frames the old stream had decoded at the last attempt. */
-    private long oldReceived;
+    /** How much of the new stream had arrived when the old one last delivered sound. */
+    private int freshWhenOldGrew;
     SwitchListener switchListener;
 
     AudioReceiver(DecoderFactory factory, Output output) {
@@ -198,22 +200,35 @@ final class AudioReceiver {
             return; // an old stream's last records
         } else {
             StreamDecoder decoder = factory.open(parsed.tag, parsed.array, parsed.dataOffset, parsed.dataLength);
-            stream = new Stream(id, decoder);
+            stream = new Stream(id, decoder, parsed.position);
             if (current == null) {
                 current = stream;
             } else {
                 if (next != null) next.decoder.close();
                 next = stream;
-                nextTry = NEED;
+                freshWhenOldGrew = 0;
             }
         }
-        Decoded decoded = stream.decoder.decode(parsed.tag, parsed.array, parsed.dataOffset, parsed.dataLength);
+        Decoded decoded = stream.decoder.decode(parsed.tag, parsed.array, parsed.dataOffset, parsed.dataLength, parsed.position);
         if (decoded != null && decoded.pcm.length > 0) {
             short[] pcm = resample(decoded.pcm, decoded.rate, decoded.channels, OUTPUT_RATE, OUTPUT_CHANNELS);
+            if (!stream.started) {
+                stream.started = true;
+                if (decoded.stamp != NO_STAMP) stream.start = decoded.stamp;
+            } else if (decoded.stamp != NO_STAMP && decoded.stamp - stream.end() > RESYNC) {
+                // Records were lost: keep the sound at its stamps with silence.
+                long gap = decoded.stamp - stream.end();
+                if (gap > OUTPUT_RATE) {
+                    stream.pcm.dropFront(stream.pcm.length);
+                    stream.start = decoded.stamp;
+                } else {
+                    stream.pcm.append(new short[(int) (2 * gap)], 0, (int) (2 * gap));
+                }
+            }
             stream.pcm.append(pcm, 0, pcm.length);
-            stream.received += pcm.length / 2;
+            if (stream == current && next != null) freshWhenOldGrew = next.pcm.frames();
         }
-        if (next != null && next.pcm.frames() >= nextTry) switchStreams();
+        if (next != null) trySwitch();
         flush();
     }
 
@@ -228,52 +243,37 @@ final class AudioReceiver {
         int hold = HOLD * 2;
         if (current.pcm.length <= hold) return;
         int out = current.pcm.length - hold;
-        play(current.pcm.data, 0, out);
+        output.play(current.pcm.data, 0, out);
+        current.start += out / 2;
         current.pcm.dropFront(out);
     }
 
-    private void play(short[] samples, int offset, int count) {
-        if (count <= 0) return;
-        played.append(samples, offset, count);
-        int keep = (MATCH + SLACK) * 2;
-        if (played.length > keep) played.dropFront(played.length - keep);
-        output.play(samples, offset, count);
-    }
-
-    /** Finds where the new stream continues what was played, and crossfades into it. */
-    private void switchStreams() {
+    /**
+     * Crossfades into the new stream at the stamp of the first sound held back, once the new
+     * stream has decoded that moment (past its codec's warm-up) and the crossfade after it.
+     */
+    private void trySwitch() {
         Stream old = current;
         Stream fresh = next;
-        // The reference is what was played followed by the old stream's held samples; the new
-        // stream should contain the same sound.
-        short[] reference = new short[played.length + old.pcm.length];
-        System.arraycopy(played.data, 0, reference, 0, played.length);
-        System.arraycopy(old.pcm.data, 0, reference, played.length, old.pcm.length);
-        int start = align(reference, reference.length, fresh.pcm.data, fresh.pcm.length);
-        // start is the frame in fresh matching the reference's first frame; the held samples
-        // begin played.frames() later.
-        int continueAt = start + played.frames();
+        if (!fresh.started) return;
+        long at = old.start;
         int fade = Math.min(FADE, old.pcm.frames());
-        boolean matched = start != NO_MATCH && start != SILENT && continueAt >= 0 && continueAt + fade <= fresh.pcm.frames();
-        boolean oldFlowing = nextTry == NEED || old.received > oldReceived;
-        if (!matched && start != SILENT && fresh.pcm.frames() < GIVE_UP && oldFlowing) {
-            // Not lined up yet (the new stream may still be warming up, or be behind): keep
-            // playing the old stream and try again with more of the new one.
-            nextTry = fresh.pcm.frames() + RETRY;
-            oldReceived = old.received;
-            return;
-        }
-        if (!matched) {
-            // No usable match (for example silence): cut at the end of the held audio, which is
-            // inaudible in silence.
-            continueAt = Math.max(0, Math.min(fresh.pcm.frames() - fade, played.frames()));
+        long ready = Math.max(fresh.first + WARMUP, fresh.start);
+        boolean stalled = fresh.pcm.frames() - freshWhenOldGrew >= STALLED;
+        if (!(at >= ready && at + fade <= fresh.end())) {
+            if (!stalled || ready + fade > fresh.end()) return;
+            // The old stream stopped before the new one reached the moment: continue the new one
+            // from where it is ready.
+            at = Math.min(Math.max(at, ready), fresh.end() - fade);
         }
         if (switchListener != null) {
-            switchListener.switched(played.frames(), old.pcm.frames(), fresh.pcm.frames(), start, continueAt, fade);
+            switchListener.switched(at, old.start, fresh.start, fresh.first, fresh.end(), fade, stalled);
         }
-        short[] mixed = crossfade(old.pcm.data, 0, fresh.pcm.data, continueAt * 2, fade);
-        play(mixed, 0, mixed.length);
-        fresh.pcm.dropFront(2 * (continueAt + fade));
+        int offset = (int) (at - fresh.start);
+        short[] mixed = crossfade(old.pcm.data, 0, fresh.pcm.data, offset * 2, fade);
+        output.play(mixed, 0, mixed.length);
+        fresh.pcm.dropFront(2 * (offset + fade));
+        fresh.start = at + fade;
         old.decoder.close();
         current = fresh;
         next = null;
@@ -294,51 +294,6 @@ final class AudioReceiver {
             }
         }
         return mixed;
-    }
-
-    /**
-     * Returns the frame of {@code candidate} where {@code reference} starts, by normalised
-     * cross-correlation of their mono mixes over the MATCH frames of the reference that end SLACK
-     * frames before its end; NO_MATCH when they do not match, SILENT when the sound is too quiet
-     * to line up. Both are interleaved stereo.
-     */
-    static int align(short[] reference, int referenceLength, short[] candidate, int candidateLength) {
-        double[] ref = monoMix(reference, referenceLength);
-        double[] cand = monoMix(candidate, candidateLength);
-        int end = ref.length - SLACK;
-        if (end <= 0 || cand.length < MATCH) return NO_MATCH;
-        int windowStart = Math.max(0, end - MATCH);
-        int window = end - windowStart;
-        double windowEnergy = 0;
-        for (int i = 0; i < window; i++) windowEnergy += ref[windowStart + i] * ref[windowStart + i];
-        if (windowEnergy < window * 100.0) return SILENT;
-        int best = NO_MATCH;
-        double bestScore = MATCH_SCORE;
-        // Running energy of the candidate window.
-        double energy = 0;
-        for (int i = 0; i < window; i++) energy += cand[i] * cand[i];
-        for (int lag = 0; lag + window <= cand.length; lag++) {
-            if (lag > 0) {
-                double out = cand[lag - 1];
-                double in = cand[lag + window - 1];
-                energy += in * in - out * out;
-            }
-            if (energy <= 0) continue;
-            double dot = 0;
-            for (int i = 0; i < window; i++) dot += ref[windowStart + i] * cand[lag + i];
-            double score = dot / Math.sqrt(windowEnergy * energy);
-            if (score > bestScore) {
-                best = lag;
-                bestScore = score;
-            }
-        }
-        return best == NO_MATCH ? NO_MATCH : best - windowStart;
-    }
-
-    private static double[] monoMix(short[] samples, int length) {
-        double[] out = new double[length / 2];
-        for (int i = 0; i < out.length; i++) out[i] = (samples[2 * i] + (double) samples[2 * i + 1]) / 2;
-        return out;
     }
 
     /**

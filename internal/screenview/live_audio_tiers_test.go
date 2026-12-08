@@ -64,7 +64,7 @@ func TestAudioReceiverSwitchesAtTheStamps(t *testing.T) {
 		return fakeStreamDecoder{rate: f.rate, channels: f.channels}, nil
 	}, func(pcm []byte) { played = append(played, bytesToSamples(pcm)...) })
 	sender := newTestAudioSender(receiver.Add, int(audioOverlap/time.Millisecond*48))
-	sender.before = func(id uint16) { current = id }
+	sender.before = func(id uint16, _ int64) { current = id }
 	const chunk, every = 480, 48000
 	total := every * (len(codecs) + 1)
 	next := 0
