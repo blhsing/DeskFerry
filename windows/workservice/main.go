@@ -284,6 +284,7 @@ func Main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	startLocalScreen(ctx, cfg)
 	if err := run(ctx, cfg); err != nil && ctx.Err() == nil {
 		log.Fatal(err)
 	}
@@ -777,6 +778,7 @@ func (s *agentService) Execute(_ []string, requests <-chan svc.ChangeRequest, ch
 	ctx, cancel := context.WithCancel(context.Background())
 	sessions := make(chan struct{}, 1)
 	errCh := make(chan error, 1)
+	startLocalScreen(ctx, cfg)
 	go func() {
 		errCh <- runFollowingUIProxy(ctx, cfg, sessions)
 	}()
@@ -1037,11 +1039,7 @@ func serveOfferedSession(parent context.Context, cfg config, agentID string, tar
 	var localConn net.Conn
 	var err error
 	if target.Interactive {
-		localConn, err = launchScreenCaptureHelper(screenview.HelperPreamble{
-			DeskFerryHelper: 1,
-			ScreenKey:       screenview.DeriveScreenKeyForRelay(cfg.RelayAddr, cfg.RoomPassword),
-			ControlAllowed:  cfg.ScreenControl,
-		})
+		localConn, err = launchScreenCaptureHelper(screenHelperPreamble(cfg))
 	} else {
 		var dialer net.Dialer
 		localConn, err = dialer.DialContext(sessionCtx, "tcp", target.Address)
@@ -1100,6 +1098,16 @@ func serveOfferedSession(parent context.Context, cfg config, agentID string, tar
 	result := tunnel.PipeWithResult(pipeStream, localConn)
 	_ = writer.send(parent, tunnel.ControlMessage{Type: tunnel.MessageSessionClosed, SessionID: offer.SessionID, Service: target.Service, Reason: result.EndInitiator("relay", "local_"+target.Service)})
 	log.Printf("session closed relay=%s session=%s service=%s duration=%s end_initiator=%s relay_to_local_bytes=%d local_to_relay_bytes=%d", cfg.RelayAddr, offer.SessionID, target.Service, result.Duration.Round(time.Millisecond), result.EndInitiator("relay", "local_"+target.Service), result.AToB.Bytes, result.BToA.Bytes)
+}
+
+// screenHelperPreamble configures the capture helper for one screen session,
+// whether it arrives through a relay or the local screen pipe.
+func screenHelperPreamble(cfg config) screenview.HelperPreamble {
+	return screenview.HelperPreamble{
+		DeskFerryHelper: 1,
+		ScreenKey:       screenview.DeriveScreenKeyForRelay(cfg.RelayAddr, cfg.RoomPassword),
+		ControlAllowed:  cfg.ScreenControl,
+	}
 }
 
 type serviceTarget struct {

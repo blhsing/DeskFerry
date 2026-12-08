@@ -374,6 +374,36 @@ func (args Args) boolean(name string, fallback bool) (bool, error) {
 	return value, nil
 }
 
+// Has reports whether the argument is present.
+func (args Args) Has(name string) bool { return args.has(name) }
+
+// Str returns a string argument, or "" when it is absent.
+func (args Args) Str(name string) (string, error) { return args.str(name) }
+
+// Number returns a number argument, or fallback when it is absent.
+func (args Args) Number(name string, fallback float64) (float64, error) {
+	return args.number(name, fallback)
+}
+
+// Bool returns a boolean argument, or fallback when it is absent.
+func (args Args) Bool(name string, fallback bool) (bool, error) { return args.boolean(name, fallback) }
+
+// Strings returns a string-array argument and whether it was present.
+func (args Args) Strings(name string) ([]string, bool, error) {
+	raw, ok := args[name]
+	if !ok || string(raw) == "null" {
+		return nil, false, nil
+	}
+	var values []string
+	if err := json.Unmarshal(raw, &values); err != nil {
+		return nil, true, fail("bad_request", "%s must be an array of strings", name)
+	}
+	return values, true, nil
+}
+
+// Errorf returns an action error with a stable code such as bad_request.
+func Errorf(code, format string, args ...any) error { return fail(code, format, args...) }
+
 func (args Args) point(name string) ([2]float64, bool, error) {
 	raw, ok := args[name]
 	if !ok || string(raw) == "null" {
@@ -389,6 +419,15 @@ func (args Args) point(name string) ([2]float64, bool, error) {
 // Do runs one action.
 func (a *Agent) Do(ctx context.Context, action string, args Args) (Result, error) {
 	switch action {
+	case "screen_close":
+		a.mu.Lock()
+		open := a.client != nil
+		a.mu.Unlock()
+		a.Close()
+		if !open {
+			return Result{Text: "No screen session was open."}, nil
+		}
+		return Result{Text: "Ended the screen session; the Work PC's sharing banner closes. The next screen tool opens a new session."}, nil
 	case "screenshot":
 		return a.Screenshot(ctx)
 	case "zoom":
@@ -442,6 +481,10 @@ func (a *Agent) Do(ctx context.Context, action string, args Args) (Result, error
 	case "clipboard_get":
 		client, err := a.session(ctx)
 		if err != nil {
+			return Result{}, err
+		}
+		// The Work PC hands out its clipboard only while control is active.
+		if err := a.ensureControl(ctx, client); err != nil {
 			return Result{}, err
 		}
 		raw, err := client.Call(ctx, screenview.Command{Cmd: "clipboard_get"})
