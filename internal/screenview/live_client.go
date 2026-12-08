@@ -411,6 +411,43 @@ func (c *LiveClient) SetAudioQuality(ctx context.Context, tier string) error {
 	return err
 }
 
+// SetDisplay shares one of the Work PC's monitors by ID, or all of them for
+// DisplayAll; it returns the display now shared.
+func (c *LiveClient) SetDisplay(ctx context.Context, id string) (string, error) {
+	raw, err := c.Call(ctx, Command{Cmd: "display", Display: id})
+	if err != nil {
+		return "", err
+	}
+	var reply struct {
+		Display string `json:"display"`
+	}
+	_ = json.Unmarshal(raw, &reply)
+	return reply.Display, nil
+}
+
+// Displays returns the Work PC's monitors and the one shared, from the
+// latest status, or from the hello before the first status.
+func (c *LiveClient) Displays() ([]Display, string) {
+	if status := c.Status(); len(status.Displays) > 0 {
+		return status.Displays, status.Display
+	}
+	return c.hello.Displays, c.hello.Display
+}
+
+// Caret asks the Work PC where the text cursor is, in frame pixels; nil
+// when nothing has the keyboard focus.
+func (c *LiveClient) Caret(ctx context.Context) (*[4]int, error) {
+	raw, err := c.Call(ctx, Command{Cmd: "caret"})
+	if err != nil {
+		return nil, err
+	}
+	var reply CaretReply
+	if err := json.Unmarshal(raw, &reply); err != nil {
+		return nil, err
+	}
+	return reply.Rect, nil
+}
+
 // SetMic starts or stops sending this PC's microphone; the Work PC accepts
 // it only while control is active and stops it when control ends.
 func (c *LiveClient) SetMic(ctx context.Context, enable bool) error {

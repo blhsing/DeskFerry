@@ -69,6 +69,10 @@ type Hello struct {
 	// ClipboardToken opens this session's clipboard channel (a relay
 	// "clipboard" connection); present with the clipboard_sync capability.
 	ClipboardToken string `json:"clipboard_token,omitempty"`
+	// Displays lists the Work PC's monitors and Display is the one shared
+	// (DisplayAll for every monitor); present with the displays capability.
+	Displays []Display `json:"displays,omitempty"`
+	Display  string    `json:"display,omitempty"`
 }
 
 // EncodedRect is one encoded framebuffer region.
@@ -125,6 +129,8 @@ type Command struct {
 	JPEGQuality  int          `json:"jpeg_quality,omitempty"`
 	// Tier names an audio tier for audio_quality ("adaptive" for none).
 	Tier string `json:"tier,omitempty"`
+	// Display is a monitor ID from Displays, or "all", for display.
+	Display string `json:"display,omitempty"`
 }
 
 // Status describes the shared screen and this session's control state.
@@ -147,6 +153,24 @@ type Status struct {
 	// Perf summarizes recent per-frame timings on the Work PC.
 	Perf    string `json:"perf,omitempty"`
 	Viewers int    `json:"viewers,omitempty"`
+	// Displays and Display: the Work PC's monitors and the one shared, as
+	// in Hello; they change when monitors are added, removed or chosen.
+	Displays []Display `json:"displays,omitempty"`
+	Display  string    `json:"display,omitempty"`
+}
+
+// CaretHost is implemented by hosts that can locate the text cursor.
+type CaretHost interface {
+	// Caret returns the text cursor's rectangle in frame pixels and its
+	// source ("win32", "uia" or "focus"); ok is false when nothing has
+	// the keyboard focus.
+	Caret() (rect [4]int, source string, ok bool, err error)
+}
+
+// CaretReply answers the caret command; Rect is nil when there is none.
+type CaretReply struct {
+	Rect   *[4]int `json:"rect"`
+	Source string  `json:"source,omitempty"`
 }
 
 // Message is a Work-to-client JSON message.

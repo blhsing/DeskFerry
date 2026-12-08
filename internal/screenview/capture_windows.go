@@ -134,10 +134,15 @@ func CaptureDesktop() (*image.RGBA, error) {
 }
 
 func captureDesktopGDI() (*image.RGBA, error) {
-	x := int32(0)
-	y := int32(0)
-	width := win.GetSystemMetrics(win.SM_CXSCREEN)
-	height := win.GetSystemMetrics(win.SM_CYSCREEN)
+	return captureAreaGDI(image.Rect(0, 0, int(win.GetSystemMetrics(win.SM_CXSCREEN)), int(win.GetSystemMetrics(win.SM_CYSCREEN))))
+}
+
+// captureAreaGDI captures area (virtual-screen pixels) through GDI.
+func captureAreaGDI(area image.Rectangle) (*image.RGBA, error) {
+	x := int32(area.Min.X)
+	y := int32(area.Min.Y)
+	width := int32(area.Dx())
+	height := int32(area.Dy())
 	if width <= 0 || height <= 0 {
 		return nil, errors.New("the interactive desktop is not available")
 	}

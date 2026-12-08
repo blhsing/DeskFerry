@@ -154,8 +154,25 @@ it stops changing, and the client may also send `refresh` with `keyframe`. Rects
 frame are drawn in order; a client may draw them as they arrive but should
 present the frame at `frame end`. The client acks each frame after it has drawn
 it; the Work side uses acks for flow control, so a client that never acks
-stops receiving frames. Coordinates are framebuffer pixels of the Work PC's
-primary display; cursor coordinates are in the same space.
+stops receiving frames. Coordinates are framebuffer pixels of the shared
+area: every monitor of the Work PC by default (their bounding box in the
+Windows virtual screen, arranged as in its display settings, with any gap
+black), or the one monitor chosen with `display`; the area's top-left corner
+is (0,0). Input, the cursor, UI node rectangles and the caret all use this
+space, so a click at (x,y) lands where (x,y) is drawn. When the area changes
+(another monitor chosen, or monitors added, removed or rearranged), the next
+frame is a keyframe of the new size. Before 0.20.0 the area was the primary
+monitor only.
+
+### Monitors
+
+The hello of a Work PC with the `displays` capability lists its monitors and
+the shared one:
+`"displays":[{"id":"\\\\.\\DISPLAY1","name":"Display 1","x":0,"y":0,"width":1920,"height":1080,"primary":true},...],"display":"all"`.
+Positions and sizes are physical pixels of the Windows virtual screen; the
+main monitor comes first, then left to right. Status messages carry the same
+two fields and change when monitors are added, removed or chosen. Every
+session starts with `"all"`; viewers send `display` for a remembered choice.
 
 ## JSON commands (client to Work)
 
@@ -174,6 +191,8 @@ gets exactly one `reply` message.
 | `ui_tree` | `depth` (default 6), `max_nodes` (default 400), `scope` (`foreground`/`focused`/`desktop`) | `{"nodes":[...]}` |
 | `ui_find` | `text`, `max` (default 20) | `{"nodes":[...]}` |
 | `sas` | | sends Ctrl+Alt+Del (secure attention sequence) |
+| `display` | `display` (a monitor `id`, or `all`) | `{"display":"..."}`, the area now shared; an unknown id shares every monitor. Needs the `displays` capability |
+| `caret` | | `{"rect":[x,y,w,h],"source":"win32"\|"uia"\|"focus"}` or `{"rect":null}`: the text cursor in framebuffer pixels, from the foreground program's caret, else UI Automation (about a second), else the focused control. Needs the `caret` capability |
 | `audio` | `enable` (bool) | `{"audio":bool}`; turns the Work PC's sound on or off for this session (it starts on when the client listed `"audio"`) |
 | `mic` | `enable` (bool) | `{"mic":bool}`; while control is active, opens the Work PC's virtual microphone for `mic` records. Ending control ends it. Errors: `control_not_enabled`, `unsupported` (no virtual microphone) |
 | `quality` | `max_fps` (1-120), `min_fps` (0-120; 0 = lossless only), `jpeg_quality` (0 = adaptive, else 20-95) | `{}` |

@@ -174,6 +174,14 @@ public class ScreenViewerActivity extends Activity {
     private ImageButton micButton;
     private android.widget.Button minFpsButton;
     private android.widget.Button soundQualityButton;
+    /** Display: every monitor of the Work PC (the default) or one; hidden with one monitor. */
+    private android.widget.Button displayButton;
+    private JSONArray displays = new JSONArray();
+    private String sharedDisplay = "all";
+    private boolean displaysCapable;
+    /** The Work PC can say where the text cursor is: the view follows it while typing. */
+    private boolean caretCapable;
+    private final Runnable caretFollow = this::requestCaretPan;
     /** The "Sound quality" choice for this destination: "adaptive" or a tier name. */
     private String audioQuality = AudioQuality.ADAPTIVE;
     /** Frame rate below which the Work PC compresses changing areas; 0 asks for lossless only. */
@@ -447,6 +455,11 @@ public class ScreenViewerActivity extends Activity {
         soundQualityButton.setContentDescription("Sound quality");
         soundQualityButton.setOnClickListener(v -> showSoundQualityChooser());
         controls.addView(soundQualityButton, ui.fixed(-1, 44, 6));
+        displayButton = ui.quietButton("All monitors", 0);
+        displayButton.setContentDescription("Display");
+        displayButton.setOnClickListener(v -> showDisplayChooser());
+        displayButton.setVisibility(View.GONE);
+        controls.addView(displayButton, ui.fixed(-1, 44, 6));
         // On narrow phones the row scrolls instead of squeezing the buttons; when it fits, the
         // live button takes the spare width.
         HorizontalScrollView controlsScroll = new HorizontalScrollView(this);
@@ -513,6 +526,10 @@ public class ScreenViewerActivity extends Activity {
         stage.addView(keyCapture, new FrameLayout.LayoutParams(1, 1));
         imageView = new ZoomImageView(this);
         imageView.setZoomListener(this::showZoomValue);
+        // The keyboard shrinks the view (adjustResize): keep the text cursor in sight.
+        imageView.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if (keyboardMode && bottom - top != oldBottom - oldTop) followCaretSoon(150);
+        });
         imageView.setRemoteInput(new PointerInput());
         imageView.setBackgroundColor(Color.BLACK);
         stage.addView(imageView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -1167,6 +1184,11 @@ public class ScreenViewerActivity extends Activity {
                 boolean mic = hasCapability(capabilities, LiveScreenProtocol.CAPABILITY_MIC);
                 String clipToken = hasCapability(capabilities, LiveScreenProtocol.CAPABILITY_CLIPBOARD_SYNC)
                         ? hello.optString("clipboard_token", "") : "";
+                boolean canDisplays = hasCapability(capabilities, "displays");
+                boolean canCaret = hasCapability(capabilities, "caret");
+                JSONArray helloDisplays = hello.optJSONArray("displays");
+                String helloDisplay = hello.optString("display", "all");
+                mainHandler.post(() -> onDisplaysStarted(canDisplays, canCaret, helloDisplays, helloDisplay));
                 mainHandler.post(() -> onLiveStarted(this, width, height, allowed, version, sound, mic, clipToken));
                 liveLoop(in, receive);
             } else if ("error".equals(type)) {
@@ -1707,6 +1729,8 @@ public class ScreenViewerActivity extends Activity {
             desktop = message.optString("desktop", "");
             viewers = message.optInt("viewers", 0);
             audioTier = message.optString("audio_tier", audioTier);
+            JSONArray statusDisplays = message.optJSONArray("displays");
+            if (statusDisplays != null) showDisplays(statusDisplays, message.optString("display", sharedDisplay));
             updateControls();
             refreshStatusLine();
         }
@@ -2019,6 +2043,138 @@ public class ScreenViewerActivity extends Activity {
 
     private String destinationName() {
         return empty(getIntent().getStringExtra(EXTRA_DESTINATION));
+    }
+
+    // ---- Displays and the text cursor ---------------------------------------------------
+
+    /** Main thread: a live session started; shows its monitors and shares the remembered one. */
+    private void onDisplaysStarted(boolean canDisplays, boolean canCaret, JSONArray list, String shared) {
+        displaysCapable = canDisplays;
+        caretCapable = canCaret;
+        displays = new JSONArray();
+        sharedDisplay = "all";
+        showDisplays(list == null ? new JSONArray() : list, shared);
+        String wanted = loadDisplay();
+        if (canDisplays && !wanted.equalsIgnoreCase(shared) && displayKnown(wanted)) sendDisplay(wanted);
+        if (keyboardMode) followCaretSoon(300);
+    }
+
+    /** Main thread: updates the Display button from the Work PC's monitors. */
+    private void showDisplays(JSONArray list, String shared) {
+        displays = list;
+        sharedDisplay = shared == null || shared.isEmpty() ? "all" : shared;
+        if (displayButton == null) return;
+        displayButton.setVisibility(displaysCapable && list.length() > 1 ? View.VISIBLE : View.GONE);
+        displayButton.setText(displayShortName(sharedDisplay));
+    }
+
+    private boolean displayKnown(String id) {
+        if ("all".equals(id)) return true;
+        for (int i = 0; i < displays.length(); i++) {
+            JSONObject display = displays.optJSONObject(i);
+            if (display != null && id.equalsIgnoreCase(display.optString("id"))) return true;
+        }
+        return false;
+    }
+
+    private String displayShortName(String id) {
+        if ("all".equals(id)) return "All monitors";
+        for (int i = 0; i < displays.length(); i++) {
+            JSONObject display = displays.optJSONObject(i);
+            if (display != null && id.equalsIgnoreCase(display.optString("id"))) return display.optString("name", "Display");
+        }
+        return "All monitors";
+    }
+
+    /** A monitor's label, such as "Display 2 (main) 2560×1440". */
+    static String displayLabel(JSONObject display) {
+        return displayLabel(display.optString("name", "Display"), display.optBoolean("primary"),
+                display.optInt("width"), display.optInt("height"));
+    }
+
+    static String displayLabel(String name, boolean primary, int width, int height) {
+        return name + (primary ? " (main)" : "") + " " + width + "×" + height;
+    }
+
+    /** Main thread: lets the user pick every monitor or one. */
+    private void showDisplayChooser() {
+        String[] ids = new String[displays.length() + 1];
+        String[] labels = new String[ids.length];
+        ids[0] = "all";
+        labels[0] = "All monitors";
+        int checked = 0;
+        for (int i = 0; i < displays.length(); i++) {
+            JSONObject display = displays.optJSONObject(i);
+            ids[i + 1] = display == null ? "" : display.optString("id");
+            labels[i + 1] = display == null ? "" : displayLabel(display);
+            if (ids[i + 1].equalsIgnoreCase(sharedDisplay)) checked = i + 1;
+        }
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Display")
+                .setSingleChoiceItems(labels, checked, (dialog, which) -> {
+                    dialog.dismiss();
+                    saveDisplay(ids[which]);
+                    sendDisplay(ids[which]);
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private String displayPreferenceKey() {
+        return "display:" + destinationName().toLowerCase(java.util.Locale.ROOT);
+    }
+
+    private String loadDisplay() {
+        return getSharedPreferences("screen_viewer", MODE_PRIVATE).getString(displayPreferenceKey(), "all");
+    }
+
+    private void saveDisplay(String id) {
+        getSharedPreferences("screen_viewer", MODE_PRIVATE).edit().putString(displayPreferenceKey(), id).apply();
+    }
+
+    /** Main thread: sends {"cmd":"display","display":id}. */
+    private void sendDisplay(String id) {
+        if (!displaysCapable || phase != Phase.LIVE) return;
+        Session from = session;
+        try {
+            sendCommand(new JSONObject().put("cmd", "display").put("display", id), (ok, result, error) -> {
+                if (session != from) return;
+                if (!ok) {
+                    mainHandler.post(() -> showStatus("The Work PC cannot show that display: " + error, Ui.Tone.WARNING, "Display"));
+                    return;
+                }
+                String shared = result == null ? id : result.optString("display", id);
+                mainHandler.post(() -> showDisplays(displays, shared));
+            });
+        } catch (Exception ex) {
+            Log.w(LOG_TAG, "screen display failed: " + ex.getMessage());
+        }
+    }
+
+    /** Main thread: asks for the text cursor after delayMs, replacing an earlier request. */
+    private void followCaretSoon(long delayMs) {
+        if (imageView == null) return;
+        imageView.removeCallbacks(caretFollow);
+        imageView.postDelayed(caretFollow, delayMs);
+    }
+
+    /** Main thread: asks the Work PC where the text cursor is and pans the view to show it. */
+    private void requestCaretPan() {
+        if (!keyboardMode || !caretCapable || phase != Phase.LIVE) return;
+        Session from = session;
+        try {
+            sendCommand(new JSONObject().put("cmd", "caret"), (ok, result, error) -> {
+                if (!ok || session != from || result == null) return;
+                JSONArray rect = result.optJSONArray("rect");
+                if (rect == null || rect.length() != 4) return;
+                int x = rect.optInt(0), y = rect.optInt(1), w = rect.optInt(2), h = rect.optInt(3);
+                mainHandler.post(() -> {
+                    if (keyboardMode && imageView != null) imageView.ensureVisible(x, y, w, h, dp(24));
+                });
+            });
+        } catch (Exception ex) {
+            Log.w(LOG_TAG, "screen caret failed: " + ex.getMessage());
+        }
     }
 
     /** Main thread: lets the user pick Adaptive or a fixed sound quality tier. */
@@ -2858,6 +3014,8 @@ public class ScreenViewerActivity extends Activity {
                 keyCapture.requestFocus();
                 imm.restartInput(keyCapture);
                 imm.showSoftInput(keyCapture, InputMethodManager.SHOW_IMPLICIT);
+                // Also after the keyboard's animation, in case the view did not resize.
+                followCaretSoon(450);
             } else {
                 imm.hideSoftInputFromWindow(keyCapture.getWindowToken(), 0);
                 keyCapture.clearFocus();
@@ -2889,11 +3047,13 @@ public class ScreenViewerActivity extends Activity {
             Log.w(LOG_TAG, "key failed: " + ex.getMessage());
         }
         clearStickyModifiers();
+        if (keyboardMode) followCaretSoon(600);
     }
 
     /** Sends typed text; with modifiers active the first character becomes a key chord. */
     private void sendText(String text, boolean heldCtrl, boolean heldAlt) {
         if (text == null || text.isEmpty() || !requireControl()) return;
+        if (keyboardMode) followCaretSoon(800);
         try {
             StringBuilder plain = new StringBuilder();
             int index = 0;
@@ -3278,9 +3438,41 @@ public class ScreenViewerActivity extends Activity {
             rebuildTransform();
         }
 
+        /**
+         * The shift along one axis that brings start..end inside 0..size with margin on both
+         * sides, moving it the least; something larger than the view shows from its start.
+         */
+        static float panToShow(float start, float end, float size, float margin) {
+            if (end - start + 2 * margin > size || start < margin) return margin - start;
+            if (end > size - margin) return size - margin - end;
+            return 0;
+        }
+
         void setZoomPercent(float percent) {
             requestedScale = clampScale(percent / 100f);
             rebuildTransform();
+        }
+
+        /**
+         * Pans the least needed so the framebuffer rectangle x, y, w, h shows with margin pixels
+         * around it, zooming a fitted, shrunk screen to 100% first so its text can be read.
+         */
+        void ensureVisible(int x, int y, int w, int h, float margin) {
+            Drawable drawable = getDrawable();
+            if (drawable == null || getWidth() <= 0 || getHeight() <= 0) return;
+            if (requestedScale == 0 && scale < 1f) {
+                requestedScale = 1f;
+                rebuildTransform();
+            }
+            android.graphics.RectF box = new android.graphics.RectF(x, y, x + Math.max(1, w), y + Math.max(1, h));
+            transform.mapRect(box);
+            float dx = panToShow(box.left, box.right, getWidth(), margin);
+            float dy = panToShow(box.top, box.bottom, getHeight(), margin);
+            if (dx == 0 && dy == 0) return;
+            transform.postTranslate(dx, dy);
+            clampTranslation();
+            setImageMatrix(transform);
+            invalidate();
         }
 
         void setCursor(boolean visible, int x, int y, Bitmap shape, int hotX, int hotY) {

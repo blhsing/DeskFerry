@@ -62,6 +62,8 @@ func safeEncode(encoder VideoEncoder, src *image.RGBA, rect image.Rectangle, key
 
 func liveCapabilities(video, audio, mic, clipboardSync bool) []string {
 	capabilities := []string{"control", "clipboard", "ui", "sas", "settle", "cursor"}
+	// displays and caret are added by ServeLive when the source and host
+	// support them.
 	if video {
 		capabilities = append(capabilities, FeatureH264)
 	}

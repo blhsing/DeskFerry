@@ -74,7 +74,47 @@ function Describe($element, $depth) {
     depth = $depth
   }
 }
-if ($mode -eq 'find') {
+if ($mode -eq 'caret') {
+  # The text cursor of the focused element: its selection's (or the
+  # character at the cursor's) rectangle, else the element's.
+  $element = $AE::FocusedElement
+  $rect = $null
+  $source = 'focus'
+  try {
+    $pattern = $null
+    if ($element.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$pattern)) {
+      $ranges = $pattern.GetSelection()
+      if ($ranges.Length -gt 0) {
+        $range = $ranges[0]
+        $boxes = $range.GetBoundingRectangles()
+        $atEnd = $false
+        if ($boxes.Length -eq 0) {
+          $probe = $range.Clone()
+          $probe.ExpandToEnclosingUnit([System.Windows.Automation.Text.TextUnit]::Character)
+          $boxes = $probe.GetBoundingRectangles()
+          if ($boxes.Length -eq 0) {
+            $probe = $range.Clone()
+            [void]$probe.MoveEndpointByUnit([System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start, [System.Windows.Automation.Text.TextUnit]::Character, -1)
+            $boxes = $probe.GetBoundingRectangles()
+            $atEnd = $true
+          }
+        }
+        if ($boxes.Length -gt 0) {
+          $box = $boxes[$boxes.Length - 1]
+          $x = $box.X
+          if ($atEnd) { $x = $box.X + $box.Width }
+          $rect = @([int]$x, [int]$box.Y, [int][Math]::Max(1, [Math]::Min($box.Width, 2)), [int]$box.Height)
+          $source = 'uia'
+        }
+      }
+    }
+  } catch {}
+  if ($rect -eq $null) {
+    $bounds = $element.Current.BoundingRectangle
+    if (-not $bounds.IsEmpty -and -not [double]::IsInfinity($bounds.X)) { $rect = @([int]$bounds.X, [int]$bounds.Y, [int]$bounds.Width, [int]$bounds.Height) }
+  }
+  if ($rect -ne $null) { $nodes.Add([ordered]@{ name = $source; role = 'caret'; enabled = $true; focused = $true; rect = $rect; depth = 0 }) }
+} elseif ($mode -eq 'find') {
   $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
   foreach ($element in $all) {
     if ($nodes.Count -ge $max) { break }

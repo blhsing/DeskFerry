@@ -29,6 +29,9 @@ type dxgiOutput struct {
 	duplicator *outputduplication.OutputDuplicator
 	bounds     image.Rectangle
 	last       *image.RGBA
+	// frame holds the output's latest image for live capture of an area
+	// several outputs make up.
+	frame *image.RGBA
 }
 
 type dxgiCapturer struct {
@@ -49,6 +52,12 @@ func newDXGICapturer() (*dxgiCapturer, error) {
 // newDXGICapturerWithPointer creates a primary-display capturer. Live sessions
 // send the pointer separately, so they capture without drawing it.
 func newDXGICapturerWithPointer(drawPointer bool) (*dxgiCapturer, error) {
+	return newDXGICapturerFor(drawPointer, false)
+}
+
+// newDXGICapturerFor opens the primary display, or every attached display
+// across all adapters when all is set (live sessions share any of them).
+func newDXGICapturerFor(drawPointer, all bool) (*dxgiCapturer, error) {
 	var factory *dxgi.IDXGIFactory1
 	if err := dxgi.CreateDXGIFactory1(&factory); err != nil {
 		return nil, fmt.Errorf("create DirectX adapter factory: %w", err)
@@ -94,20 +103,24 @@ func newDXGICapturerWithPointer(drawPointer bool) (*dxgiCapturer, error) {
 				}
 				continue
 			}
-			if !primaryDisplayBounds(bounds) {
+			if !all && !primaryDisplayBounds(bounds) {
 				duplicator.Release()
 				continue
 			}
 			duplicator.UpdatePointerInfo = drawPointer
 			duplicator.DrawPointer = drawPointer
 			capturer.outputs = append(capturer.outputs, dxgiOutput{duplicator: duplicator, bounds: bounds})
-			capturer.bounds = bounds
+			capturer.bounds = capturer.bounds.Union(bounds)
 			deviceUsed = true
-			break
+			if !all {
+				break
+			}
 		}
 		if deviceUsed {
 			capturer.devices = append(capturer.devices, dxgiDevice{device: device, context: context})
-			break
+			if !all {
+				break
+			}
 		} else {
 			context.Release()
 			device.Release()
@@ -223,4 +236,57 @@ func (c *dxgiCapturer) captureInto(dst *image.RGBA, timeoutMS uint) error {
 		return errors.New("DirectX capturer has no output")
 	}
 	return c.outputs[0].duplicator.GetImage(dst, timeoutMS)
+}
+
+// errAreaNotCovered: the outputs Desktop Duplication opened do not cover the
+// area to share (a monitor it cannot duplicate); capture it through GDI.
+var errAreaNotCovered = errors.New("Desktop Duplication does not cover the shared area")
+
+// captureArea copies the outputs that changed within area (virtual-screen
+// pixels) into dst, whose (0,0) is area.Min; dst keeps the other outputs'
+// earlier pixels. The first output waits up to timeoutMS, the others are only
+// checked. It returns outputduplication.ErrNoImageYet when none changed.
+func (c *dxgiCapturer) captureArea(dst *image.RGBA, area image.Rectangle, timeoutMS uint) error {
+	covered := 0
+	var inside []int
+	for index := range c.outputs {
+		overlap := c.outputs[index].bounds.Intersect(area)
+		if !overlap.Empty() {
+			covered += overlap.Dx() * overlap.Dy()
+			inside = append(inside, index)
+		}
+	}
+	if covered < area.Dx()*area.Dy() {
+		return errAreaNotCovered
+	}
+	// One output exactly the area: copy straight into dst.
+	if len(inside) == 1 && c.outputs[inside[0]].bounds == area {
+		return c.outputs[inside[0]].duplicator.GetImage(dst, timeoutMS)
+	}
+	changed := false
+	for n, index := range inside {
+		output := &c.outputs[index]
+		size := output.bounds.Size()
+		if output.frame == nil || output.frame.Bounds().Size() != size {
+			output.frame = image.NewRGBA(image.Rectangle{Max: size})
+		}
+		wait := uint(0)
+		if n == 0 {
+			wait = timeoutMS
+		}
+		err := output.duplicator.GetImage(output.frame, wait)
+		if errors.Is(err, outputduplication.ErrNoImageYet) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("capture DirectX output %d: %w", index, err)
+		}
+		overlap := output.bounds.Intersect(area)
+		draw.Draw(dst, overlap.Sub(area.Min), output.frame, overlap.Min.Sub(output.bounds.Min), draw.Src)
+		changed = true
+	}
+	if !changed {
+		return outputduplication.ErrNoImageYet
+	}
+	return nil
 }

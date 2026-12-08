@@ -52,8 +52,13 @@ type screenViewer struct {
 	zoomBox     *walk.ComboBox
 	minFPSBox   *walk.ComboBox
 	qualityBox  *walk.ComboBox
-	audioPin    string // sound quality: "Adaptive" or a tier name
-	minFPS      int
+	// displayBox shares every monitor of the Work PC or one; displayIDs
+	// are its items' display IDs and displayKey the list they came from.
+	displayBox *walk.ComboBox
+	displayIDs []string
+	displayKey string
+	audioPin   string // sound quality: "Adaptive" or a tier name
+	minFPS     int
 
 	mu                   sync.Mutex
 	cancel               context.CancelFunc
@@ -303,6 +308,16 @@ func (v *screenViewer) createWindow(title string) error {
 						OnEditingFinished:     v.applyZoomSelection,
 					},
 					gap(),
+					toolbarLabel("Display"),
+					ComboBox{
+						AssignTo:              &v.displayBox,
+						Model:                 []string{displayAllLabel},
+						Enabled:               false,
+						Alignment:             AlignHNearVCenter,
+						ToolTipText:           "Which of the Work PC's monitors to show: all of them, arranged as in its display settings, or one",
+						OnCurrentIndexChanged: v.applyDisplaySelection,
+					},
+					gap(),
 					toolbarLabel("Min fps"),
 					ComboBox{
 						AssignTo:              &v.minFPSBox,
@@ -368,6 +383,8 @@ func (v *screenViewer) createWindow(title string) error {
 	uikit.FitComboBox(v.zoomBox, widestZoomText)
 	uikit.FitComboBox(v.minFPSBox, strconv.Itoa(screenview.MaxMinFPS))
 	uikit.FitComboBox(v.qualityBox, "")
+	uikit.FitComboBox(v.displayBox, displayAllLabel)
+	_ = v.displayBox.SetCurrentIndex(0)
 	v.showSoundQuality()
 	canvas := &screenCanvasWidget{CustomWidget: v.canvas, viewer: v}
 	if err := walk.InitWrapperWindow(canvas); err != nil {
@@ -586,6 +603,7 @@ func (v *screenViewer) runSession(ctx context.Context, reconnecting bool) (bool,
 	v.onUI(v.updateControlButtons)
 	go v.applySoundSetting(client)
 	go v.sendSoundQuality(client)
+	go v.startDisplays(client)
 	go v.applyAutoCopySetting(client)
 	// sessionCtx ends with this session, whichever side ends it.
 	sessionCtx, sessionCancel := context.WithCancel(ctx)
@@ -623,6 +641,7 @@ func (v *screenViewer) runSession(ctx context.Context, reconnecting bool) (bool,
 			return true, reason, screenview.EndedByWorkPC(err)
 		case now := <-ticker.C:
 			v.updateStats(client, now)
+			v.refreshDisplays(client)
 		}
 	}
 }

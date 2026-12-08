@@ -1,5 +1,10 @@
 # Release Notes
 
+## 0.20.0 - 2026-12-08
+
+- View every monitor of the Work PC. Sessions now share all of its monitors by default, arranged as in its Windows display settings, and a new **Display** list in the Windows Screen Viewer, the macOS Home page and the Android viewer shows all monitors or any one of them, remembered per destination. Clicks, the pointer and AI-agent coordinates follow the shown area, so the mouse reaches every monitor. The list follows monitors being added, removed or rearranged. Windows draws only the main monitor on its lock and sign-in screens, so the others show black there. AI agents get `list_displays` and `select_display`. Older viewers keep seeing the main monitor; a viewer talking to an older Work PC shows no Display list.
+- Keep the text cursor in sight on Android. Turning on the keyboard now pans the view so the Work PC's text cursor sits just above it (zooming a fitted, shrunk screen to 100% first), and the view follows the cursor again after Enter, arrow keys and pauses in typing. The Work PC answers a new `caret` command from the foreground program's caret, or through UI Automation for programs that draw their own (Chrome, Edge, Office and modern Windows apps; about a second), or the focused control.
+
 ## 0.19.1 - 2026-12-08
 
 - Keep the sharing banner minimized when the viewer switches from viewing to control. The minimized pill turns red, as the full banner does, instead of expanding to the full banner.

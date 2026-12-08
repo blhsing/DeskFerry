@@ -74,6 +74,7 @@ const (
 	mouseWheel           = 0x0800
 	mouseHWheel          = 0x1000
 	mouseAbsolute        = 0x8000
+	mouseVirtualDesk     = 0x4000
 	keyExtended          = 0x0001
 	keyUp                = 0x0002
 	keyUnicode           = 0x0004
@@ -180,9 +181,20 @@ func inputDesktopName() string {
 	return desktopName(handle)
 }
 
-// liveSource captures the primary display for live sessions.
+// liveSource captures the Work PC's monitors for live sessions: every one
+// of them by default, or the one a viewer chose.
 type liveSource struct {
 	worker *desktopWorker
+
+	// displays lists the monitors (refreshed every few seconds), display is
+	// the chosen monitor's ID or DisplayAll, and area is what is shared, in
+	// virtual-screen pixels.
+	displayMu   sync.Mutex
+	displays    []Display
+	display     string
+	displaysAt  time.Time
+	area        image.Rectangle
+	areaChanged bool
 
 	dxgi         *dxgiCapturer
 	lastDXGITry  time.Time
@@ -208,7 +220,70 @@ type cursorShape struct {
 
 // NewLiveSource returns the Windows live capture source.
 func NewLiveSource() LiveSource {
-	return &liveSource{worker: newDesktopWorker(), cursorCache: make(map[uintptr]cursorShape)}
+	return &liveSource{worker: newDesktopWorker(), cursorCache: make(map[uintptr]cursorShape), display: DisplayAll}
+}
+
+// displayRefresh is how often the monitor list is read again, to notice
+// monitors added, removed or rearranged.
+const displayRefresh = 2 * time.Second
+
+func (s *liveSource) Displays() []Display {
+	s.displayMu.Lock()
+	defer s.displayMu.Unlock()
+	if s.displays == nil {
+		s.refreshDisplaysLocked()
+	}
+	return append([]Display(nil), s.displays...)
+}
+
+func (s *liveSource) Display() string {
+	s.displayMu.Lock()
+	defer s.displayMu.Unlock()
+	return s.display
+}
+
+func (s *liveSource) SelectDisplay(id string) error {
+	s.displayMu.Lock()
+	defer s.displayMu.Unlock()
+	s.refreshDisplaysLocked()
+	s.display = normalizeDisplayID(s.displays, id)
+	s.updateAreaLocked()
+	return nil
+}
+
+func (s *liveSource) refreshDisplaysLocked() {
+	if displays := enumerateDisplays(); len(displays) > 0 {
+		s.displays = displays
+	}
+	s.displaysAt = time.Now()
+	if s.display != DisplayAll {
+		s.display = normalizeDisplayID(s.displays, s.display)
+	}
+	s.updateAreaLocked()
+}
+
+func (s *liveSource) updateAreaLocked() {
+	area := displayArea(s.displays, s.display)
+	if area.Empty() {
+		area = virtualScreen()
+	}
+	if area != s.area {
+		s.area = area
+		s.areaChanged = true
+	}
+}
+
+// sharedArea returns the area to capture, reading the monitors again every
+// displayRefresh, and whether it changed since the last call.
+func (s *liveSource) sharedArea() (image.Rectangle, bool) {
+	s.displayMu.Lock()
+	defer s.displayMu.Unlock()
+	if s.displays == nil || time.Since(s.displaysAt) > displayRefresh {
+		s.refreshDisplaysLocked()
+	}
+	changed := s.areaChanged
+	s.areaChanged = false
+	return s.area, changed
 }
 
 func (s *liveSource) Method() string {
@@ -259,21 +334,34 @@ func (s *liveSource) next(timeout time.Duration) (*image.RGBA, bool, error) {
 		s.dxgi = nil
 		s.lastDXGITry = time.Time{}
 	}
+	area, areaChanged := s.sharedArea()
+	if areaChanged {
+		// A new area (another monitor chosen, or monitors changed): start
+		// from a fresh frame, and reopen Desktop Duplication for new outputs.
+		s.last = nil
+		if s.dxgi != nil && !s.dxgi.bounds.Union(area).Eq(s.dxgi.bounds) {
+			s.dxgi.Close()
+			s.dxgi = nil
+			s.lastDXGITry = time.Time{}
+		}
+	}
+	setSharedOrigin(area.Min)
 	s.updateCursor()
 	if s.dxgi == nil && time.Since(s.lastDXGITry) > time.Second {
 		s.lastDXGITry = time.Now()
-		if capturer, err := newDXGICapturerWithPointer(false); err == nil {
+		if capturer, err := newDXGICapturerFor(false, true); err == nil {
 			s.dxgi = capturer
 			s.stall.started(time.Now())
 		}
 	}
 	if s.dxgi != nil {
-		bounds := s.dxgi.bounds
-		if s.buffer == nil || s.buffer.Bounds().Dx() != bounds.Dx() || s.buffer.Bounds().Dy() != bounds.Dy() {
-			s.buffer = image.NewRGBA(image.Rect(0, 0, bounds.Dx(), bounds.Dy()))
-			if s.last != nil && s.last.Bounds().Size() == s.buffer.Bounds().Size() {
-				copy(s.buffer.Pix, s.last.Pix)
-			}
+		if s.buffer == nil || s.buffer.Bounds().Dx() != area.Dx() || s.buffer.Bounds().Dy() != area.Dy() {
+			s.buffer = image.NewRGBA(image.Rect(0, 0, area.Dx(), area.Dy()))
+		}
+		if s.last != nil && s.last != s.buffer && s.last.Bounds().Size() == s.buffer.Bounds().Size() {
+			// The last frame came through GDI: outputs that did not change
+			// keep its pixels.
+			copy(s.buffer.Pix, s.last.Pix)
 		}
 		waitMS := uint(timeout / time.Millisecond)
 		if s.last == nil {
@@ -282,7 +370,7 @@ func (s *liveSource) next(timeout time.Duration) (*image.RGBA, bool, error) {
 		if s.stall.stalled {
 			waitMS = 0 // only check whether it delivers again; GDI paces the loop
 		}
-		err := s.dxgi.captureInto(s.buffer, waitMS)
+		err := s.dxgi.captureArea(s.buffer, area, waitMS)
 		switch {
 		case err == nil:
 			if s.stall.frame(time.Now()) {
@@ -300,6 +388,11 @@ func (s *liveSource) next(timeout time.Duration) (*image.RGBA, bool, error) {
 		case errors.Is(err, outputduplication.ErrNoImageYet):
 			// A new duplication delivers nothing until the desktop changes;
 			// take the first frame through GDI.
+		case errors.Is(err, errAreaNotCovered):
+			// A monitor Desktop Duplication cannot open: GDI captures the
+			// area until it can.
+			s.dxgi.Close()
+			s.dxgi = nil
 		default:
 			s.dxgi.Close()
 			s.dxgi = nil
@@ -313,7 +406,7 @@ func (s *liveSource) next(timeout time.Duration) (*image.RGBA, bool, error) {
 		}
 	}
 	s.lastGDI = time.Now()
-	frame, err := captureDesktopGDI()
+	frame, err := captureAreaGDI(area)
 	if err == nil {
 		if s.dxgi != nil && s.last != nil {
 			// Desktop Duplication is open but quiet: did the screen change?
@@ -379,7 +472,8 @@ func (s *liveSource) updateCursor() {
 		s.cursorMu.Unlock()
 		return
 	}
-	state := CursorState{X: int(info.X), Y: int(info.Y), Visible: info.Flags&1 != 0}
+	origin := currentSharedOrigin()
+	state := CursorState{X: int(info.X) - origin.X, Y: int(info.Y) - origin.Y, Visible: info.Flags&1 != 0}
 	if state.Visible && info.Cursor != 0 {
 		shape, ok := s.cursorCache[info.Cursor]
 		if !ok {
@@ -628,16 +722,19 @@ func (h *liveHost) Inject(events []InputEvent) error {
 }
 
 func (h *liveHost) inject(events []InputEvent) error {
-	width := int(win.GetSystemMetrics(win.SM_CXSCREEN))
-	height := int(win.GetSystemMetrics(win.SM_CYSCREEN))
+	// Frame pixels are the shared area's; absolute input spans the whole
+	// virtual screen.
+	screen := virtualScreen()
+	origin := currentSharedOrigin()
+	width, height := screen.Dx(), screen.Dy()
 	var inputs []rawInput
 	moveTo := func(x, y int) {
-		x = max(0, min(width-1, x))
-		y = max(0, min(height-1, y))
+		x = max(0, min(width-1, x+origin.X-screen.Min.X))
+		y = max(0, min(height-1, y+origin.Y-screen.Min.Y))
 		inputs = append(inputs, mouseRaw(mouseInputData{
 			DX:    int32((x*65535 + (width-1)/2) / max(1, width-1)),
 			DY:    int32((y*65535 + (height-1)/2) / max(1, height-1)),
-			Flags: mouseMove | mouseAbsolute,
+			Flags: mouseMove | mouseAbsolute | mouseVirtualDesk,
 		}))
 	}
 	h.mu.Lock()
@@ -984,14 +1081,27 @@ func EnableSoftwareSAS() (bool, error) {
 }
 
 func (h *liveHost) UITree(command Command) ([]UINode, error) {
-	return runUIAutomation("tree", command)
+	nodes, err := runUIAutomation("tree", command)
+	return toSharedArea(nodes), err
 }
 
 func (h *liveHost) UIFind(command Command) ([]UINode, error) {
 	if strings.TrimSpace(command.Text) == "" {
 		return nil, commandError("bad_request", "ui_find needs text")
 	}
-	return runUIAutomation("find", command)
+	nodes, err := runUIAutomation("find", command)
+	return toSharedArea(nodes), err
+}
+
+// toSharedArea moves UI Automation rectangles (virtual-screen pixels) into
+// frame pixels of the shared area.
+func toSharedArea(nodes []UINode) []UINode {
+	origin := currentSharedOrigin()
+	for i := range nodes {
+		nodes[i].Rect[0] -= origin.X
+		nodes[i].Rect[1] -= origin.Y
+	}
+	return nodes
 }
 
 // startHumanInputHooks installs low-level keyboard and mouse hooks that record

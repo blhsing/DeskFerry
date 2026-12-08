@@ -87,7 +87,10 @@ type macScreenSocket struct {
 	// session uses adaptive audio, where the choice applies.
 	audioQuality    string
 	sessionAdaptive bool
-	micOn           bool
+	// display is the page's Display choice (a monitor ID or
+	// screenview.DisplayAll), applied at every session start.
+	display string
+	micOn   bool
 	// clipSyncOff says the page turned clipboard sync off; watchCancel stops
 	// the pasteboard watcher running for watchClient's session.
 	clipSyncOff bool
@@ -112,6 +115,7 @@ func (c *macUIController) serveScreenSocket(w http.ResponseWriter, r *http.Reque
 		stats:        map[string]float64{},
 		minFPS:       screenview.DefaultMinFPS,
 		audioQuality: screenview.AudioQualityAdaptive,
+		display:      screenview.DisplayAll,
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
@@ -138,6 +142,8 @@ func (c *macUIController) serveScreenSocket(w http.ResponseWriter, r *http.Reque
 			Video  bool                    `json:"video"`
 			Codecs []string                `json:"codecs"`
 			Tier   string                  `json:"tier"`
+			// Display is a monitor ID or "all", for "display".
+			Display string `json:"display"`
 		}
 		if json.Unmarshal(data, &message) != nil {
 			continue
@@ -156,6 +162,10 @@ func (c *macUIController) serveScreenSocket(w http.ResponseWriter, r *http.Reque
 		}
 		if message.Type == "audio_quality" {
 			socket.setAudioQuality(ctx, socket.currentClient(), message.Tier)
+			continue
+		}
+		if message.Type == "display" {
+			socket.setDisplay(ctx, socket.currentClient(), message.Display)
 			continue
 		}
 		if message.Type == "min_fps" && message.Value != nil {
@@ -271,6 +281,14 @@ func (s *macScreenSocket) pushState() {
 		state["audio_tier"] = status.AudioTier
 		state["clipboard_sync"] = !client.Legacy() && client.HasCapability(screenview.CapabilityClipboardSync)
 		state["clipboard_channel"] = !client.Legacy() && client.ClipboardAvailable()
+		if !client.Legacy() && client.HasCapability(screenview.CapabilityDisplays) {
+			displays, shared := client.Displays()
+			list := make([]map[string]string, 0, len(displays))
+			for _, display := range displays {
+				list = append(list, map[string]string{"id": display.ID, "label": screenview.DisplayLabel(display)})
+			}
+			state["displays"], state["display"] = list, shared
+		}
 	}
 	s.updateClipboardWatch(client, controlActive)
 	s.mu.Lock()
@@ -512,6 +530,20 @@ func (s *macScreenSocket) runSession(ctx context.Context, cfg config, reconnecti
 			}
 		}()
 	}
+	s.mu.Lock()
+	display := s.display
+	s.mu.Unlock()
+	if display != screenview.DisplayAll && !client.Legacy() && client.HasCapability(screenview.CapabilityDisplays) {
+		// Every session shares all monitors; this page chose one.
+		go func() {
+			callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			if _, err := client.SetDisplay(callCtx, display); err != nil && s.currentClient() == client {
+				s.failFor("display", err)
+			}
+			s.pushState()
+		}()
+	}
 	if clipSyncOff && !client.Legacy() && client.HasCapability(screenview.CapabilityClipboardSync) {
 		// The Work PC starts clipboard sync with every session; this page has it off.
 		go func() {
@@ -719,4 +751,26 @@ func (c *macUIController) serveScreenPNG(w http.ResponseWriter) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=DeskFerry-%s.png", time.Now().Format("20060102-150405")))
 	_, _ = w.Write(output.Bytes())
+}
+
+// setDisplay records the page's Display choice and shares it on the current
+// session's Work PC.
+func (s *macScreenSocket) setDisplay(ctx context.Context, client *screenview.LiveClient, id string) {
+	if id == "" {
+		id = screenview.DisplayAll
+	}
+	s.mu.Lock()
+	s.display = id
+	s.mu.Unlock()
+	if client == nil || client.Legacy() || !client.HasCapability(screenview.CapabilityDisplays) {
+		return
+	}
+	go func() {
+		callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if _, err := client.SetDisplay(callCtx, id); err != nil && s.currentClient() == client {
+			s.failFor("display", err)
+		}
+		s.pushState()
+	}()
 }

@@ -241,6 +241,13 @@ func ServeLive(ctx context.Context, rw io.ReadWriter, request Request, opts Live
 		Capabilities:   liveCapabilities(opts.VideoEncoder != nil, opts.Audio != nil, opts.Mic != nil && opts.ControlAllowed, clipHub != nil),
 		ClipboardToken: clipboardToken,
 	}
+	if displays, ok := opts.Source.(DisplaySource); ok {
+		hello.Capabilities = append(hello.Capabilities, CapabilityDisplays)
+		hello.Displays, hello.Display = displays.Displays(), displays.Display()
+	}
+	if _, ok := opts.Host.(CaretHost); ok {
+		hello.Capabilities = append(hello.Capabilities, CapabilityCaret)
+	}
 	if err := WriteFrame(rw, Frame{Type: FrameHello, Live: &hello}, nil); err != nil {
 		return err
 	}
@@ -445,6 +452,33 @@ func (s *liveServer) dispatch(ctx context.Context, command Command) {
 				nodes = []UINode{}
 			}
 			s.reply(command.ID, map[string][]UINode{"nodes": nodes}, err)
+		}()
+	case "display":
+		displays, ok := s.opts.Source.(DisplaySource)
+		if !ok {
+			s.reply(command.ID, nil, commandError("unsupported", "this Work PC shares one monitor"))
+			return
+		}
+		if err := displays.SelectDisplay(command.Display); err != nil {
+			s.reply(command.ID, nil, err)
+			return
+		}
+		s.logf("screen display=%s client=%s name=%q", displays.Display(), s.request.Client, s.request.Name)
+		s.reply(command.ID, map[string]string{"display": displays.Display()}, nil)
+		s.pushStatusSoon()
+	case "caret":
+		host, ok := s.opts.Host.(CaretHost)
+		if !ok {
+			s.reply(command.ID, nil, commandError("unsupported", "this Work PC cannot locate the text cursor"))
+			return
+		}
+		go func() {
+			rect, source, found, err := host.Caret()
+			reply := CaretReply{}
+			if found {
+				reply.Rect, reply.Source = &rect, source
+			}
+			s.reply(command.ID, reply, err)
 		}()
 	case "sas":
 		if !s.controlActive.Load() {
@@ -932,6 +966,11 @@ func statusWithoutVolatile(status Status) Status {
 }
 
 func (s *liveServer) status(grid *tileGrid) Status {
+	var displays []Display
+	display := ""
+	if source, ok := s.opts.Source.(DisplaySource); ok {
+		displays, display = source.Displays(), source.Display()
+	}
 	desktop, locked, foreground := s.opts.Host.Desktop()
 	cursor := s.opts.Source.Cursor()
 	human := int64(-1)
@@ -953,6 +992,8 @@ func (s *liveServer) status(grid *tileGrid) Status {
 		AudioTier:       s.currentAudioTier(),
 		Compression:     s.rate.describe(s.rate.level),
 		Perf:            s.perf.String(s.rate.lastFPS),
+		Displays:        displays,
+		Display:         display,
 	}
 }
 

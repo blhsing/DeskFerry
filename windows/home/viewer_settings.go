@@ -21,6 +21,34 @@ type viewerSettings struct {
 	// SoundQuality is the chosen sound quality per destination; missing
 	// means Adaptive.
 	SoundQuality map[string]string `json:"sound_quality,omitempty"`
+	// Display is the shared Work PC monitor per destination; missing means
+	// every monitor.
+	Display map[string]string `json:"display,omitempty"`
+}
+
+// loadViewerDisplay returns the destination's display choice.
+func loadViewerDisplay(destination string) string {
+	if value, ok := loadViewerSettings().Display[strings.ToLower(destination)]; ok && value != "" {
+		return value
+	}
+	return screenview.DisplayAll
+}
+
+func saveViewerDisplay(destination, id string) error {
+	path, err := viewerSettingsPath()
+	if err != nil {
+		return err
+	}
+	settings := loadViewerSettings()
+	if settings.Display == nil {
+		settings.Display = map[string]string{}
+	}
+	if id == screenview.DisplayAll {
+		delete(settings.Display, strings.ToLower(destination))
+	} else {
+		settings.Display[strings.ToLower(destination)] = id
+	}
+	return writeViewerSettings(path, settings)
 }
 
 // loadViewerSoundQuality returns the destination's sound quality choice.

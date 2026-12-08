@@ -579,6 +579,7 @@ function initViewer() {
     // A new session numbers its audio streams from the start again.
     if (phase !== 'live') closeTierReceiver();
     syncSoundQuality();
+    syncDisplays();
 
     if (control.want) {
       if (phase === 'legacy') {
@@ -982,6 +983,47 @@ function initViewer() {
     const tier = qualitySelect.value;
     try { localStorage.setItem(qualityKey(), tier); } catch (error) { /* storage is unavailable */ }
     sendQuality(tier);
+  });
+
+  // Display: every monitor of the Work PC (the default) or one, remembered
+  // per destination in this browser and applied at every session start by
+  // the agent.
+  const DISPLAY_PREFIX = 'deskferry.screen.display.';
+  const displaySelect = $('display');
+  let displaySent = null;
+  function displayKey() { return DISPLAY_PREFIX + String((state && state.destination) || ''); }
+  function savedDisplay() {
+    try { return localStorage.getItem(displayKey()) || 'all'; } catch (error) { return 'all'; }
+  }
+  function sendDisplay(id) {
+    displaySent = { generation, key: displayKey(), id };
+    send({ type: 'display', display: id });
+  }
+  function syncDisplays() {
+    const displays = state && Array.isArray(state.displays) ? state.displays : [];
+    const signature = displays.map(d => d.id + '=' + d.label).join('|');
+    if (displaySelect.dataset.options !== signature) {
+      const options = [['all', 'All monitors']].concat(displays.map(d => [String(d.id), String(d.label)]));
+      displaySelect.replaceChildren(...options.map(([value, label]) => {
+        const option = document.createElement('option');
+        option.value = value;
+        option.textContent = label;
+        return option;
+      }));
+      displaySelect.dataset.options = signature;
+    }
+    displaySelect.disabled = displays.length < 2;
+    if (!displays.length) return;
+    const want = savedDisplay();
+    const known = want === 'all' || displays.some(d => d.id === want);
+    const shown = (state && state.display) || 'all';
+    if (displaySelect.value !== shown && document.activeElement !== displaySelect) displaySelect.value = shown;
+    if (known && want !== shown && (!displaySent || displaySent.generation !== generation || displaySent.key !== displayKey() || displaySent.id !== want)) sendDisplay(want);
+  }
+  displaySelect.addEventListener('change', () => {
+    const id = displaySelect.value;
+    try { localStorage.setItem(displayKey(), id); } catch (error) { /* storage is unavailable */ }
+    sendDisplay(id);
   });
 
   function onAudio(data) {

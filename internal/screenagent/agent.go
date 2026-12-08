@@ -51,6 +51,9 @@ type Agent struct {
 	client    *screenview.LiveClient
 	controlOn bool
 	stopped   error // set when the Work PC ended the session on purpose
+	// display is the monitor select_display chose ("" or "all" for every
+	// monitor), shared again by each new session.
+	display string
 }
 
 // New returns an Agent that connects with connect on first use.
@@ -166,6 +169,14 @@ func (a *Agent) session(ctx context.Context) (*screenview.LiveClient, error) {
 	if client.Legacy() {
 		_ = client.Close()
 		return nil, fail("unsupported", "the Work PC runs an older DeskFerry without live screen control; upgrade DeskFerry on the Work PC")
+	}
+	if a.display != "" && a.display != screenview.DisplayAll && client.HasCapability(screenview.CapabilityDisplays) {
+		if _, err := client.SetDisplay(ctx, a.display); err != nil {
+			_ = client.Close()
+			return nil, err
+		}
+		// Let the first frame of that monitor arrive before screenshots.
+		time.Sleep(300 * time.Millisecond)
 	}
 	a.client = client
 	return client, nil
@@ -519,6 +530,47 @@ func (a *Agent) Do(ctx context.Context, action string, args Args) (Result, error
 		return Result{Text: fmt.Sprintf("Set the Work PC's clipboard to %d characters.", len([]rune(text)))}, nil
 	case "ui_tree", "ui_find":
 		return a.uiQuery(ctx, action, args)
+	case "list_displays":
+		client, err := a.session(ctx)
+		if err != nil {
+			return Result{}, err
+		}
+		if !client.HasCapability(screenview.CapabilityDisplays) {
+			return Result{}, fail("unsupported", "the Work PC runs an older DeskFerry that shares only its main monitor")
+		}
+		displays, shared := client.Displays()
+		list := make([]map[string]any, 0, len(displays))
+		for _, display := range displays {
+			list = append(list, map[string]any{"id": display.ID, "label": screenview.DisplayLabel(display), "x": display.X, "y": display.Y, "width": display.Width, "height": display.Height, "primary": display.Primary})
+		}
+		data := map[string]any{"displays": list, "shared": shared}
+		text, _ := json.Marshal(data)
+		return Result{Text: string(text), Data: data}, nil
+	case "select_display":
+		id, err := args.str("display")
+		if err != nil {
+			return Result{}, err
+		}
+		client, err := a.session(ctx)
+		if err != nil {
+			return Result{}, err
+		}
+		if !client.HasCapability(screenview.CapabilityDisplays) {
+			return Result{}, fail("unsupported", "the Work PC runs an older DeskFerry that shares only its main monitor")
+		}
+		shared, err := client.SetDisplay(ctx, id)
+		if err != nil {
+			return Result{}, err
+		}
+		a.mu.Lock()
+		a.display = shared
+		a.mu.Unlock()
+		// Screenshots and coordinates now cover the chosen monitor; wait for
+		// its first frame.
+		if _, err := client.Settle(ctx, a.opts.SettleQuiet, a.opts.SettleTimeout); err != nil {
+			return Result{}, err
+		}
+		return a.capture(client, image.Rectangle{}, true)
 	case "wait_for_settle":
 		client, err := a.session(ctx)
 		if err != nil {
