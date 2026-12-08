@@ -62,13 +62,6 @@ func toolbarTip(title, detail, unavailable string) string {
 	return text
 }
 
-func onOff(on bool) string {
-	if on {
-		return "on"
-	}
-	return "off"
-}
-
 // liveUnavailable says why nothing that needs a live session works, or "".
 func (s toolbarState) liveUnavailable() string {
 	switch {

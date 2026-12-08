@@ -772,6 +772,7 @@ func runElevatedAction(args []string) {
 	remoteMic := fs.Bool("remote-mic", false, "install VB-CABLE for a remote microphone")
 	tcpForwards := fs.String("tcp-forward", "", "TCP forwards")
 	noDialog := fs.Bool("no-dialog", false, "write the result to the console instead of displaying a dialog")
+	resultFile := fs.String("result-file", "", "also write the result as JSON to this file, for a caller waiting on the elevated process")
 	if err := fs.Parse(args); err != nil {
 		reportElevatedResult(*noDialog, "", err)
 		os.Exit(2)
@@ -791,6 +792,7 @@ func runElevatedAction(args []string) {
 		RemoteMic:         *screenView && *screenControl && *remoteMic,
 		TCPForwards:       *tcpForwards,
 	})
+	writeElevatedResultFile(*resultFile, message, err)
 	if err != nil {
 		reportElevatedResult(*noDialog, "", err)
 		os.Exit(1)
@@ -1406,6 +1408,23 @@ func relaunchElevatedAction(action string, opts actionOptions, noDialog bool) er
 	if err != nil {
 		return err
 	}
+	args, temporaryPasswordBlob, err := elevatedActionArgs(action, opts, noDialog)
+	if err != nil {
+		return err
+	}
+	if err := shellExecute("runas", exePath, joinWindowsArgs(args), ""); err != nil {
+		if temporaryPasswordBlob != "" {
+			_ = os.Remove(temporaryPasswordBlob)
+		}
+		return err
+	}
+	return nil
+}
+
+// elevatedActionArgs returns the arguments that rerun action elevated. A new
+// room password travels in a machine-scope DPAPI file the elevated process
+// consumes; the caller removes that file if the process never starts.
+func elevatedActionArgs(action string, opts actionOptions, noDialog bool) ([]string, string, error) {
 	args := []string{"-work-configurator", "-elevated-action", action}
 	if noDialog {
 		args = append(args, "-no-dialog")
@@ -1449,34 +1468,28 @@ func relaunchElevatedAction(action string, opts actionOptions, noDialog bool) er
 	} else if opts.RoomPassword != "" {
 		blob, err := winsecret.ProtectMachine(opts.RoomPassword)
 		if err != nil {
-			return err
+			return nil, "", err
 		}
 		file, err := os.CreateTemp("", "deskferry-room-password-*.dpapi")
 		if err != nil {
-			return err
+			return nil, "", err
 		}
 		path := file.Name()
 		if _, err := file.Write(blob); err != nil {
 			file.Close()
 			os.Remove(path)
-			return err
+			return nil, "", err
 		}
 		if err := file.Close(); err != nil {
 			os.Remove(path)
-			return err
+			return nil, "", err
 		}
 		args = append(args, "-room-password-blob", path)
 		temporaryPasswordBlob = path
 	} else if opts.RoomPasswordBlob != "" {
 		args = append(args, "-room-password-blob", opts.RoomPasswordBlob)
 	}
-	if err := shellExecute("runas", exePath, joinWindowsArgs(args), ""); err != nil {
-		if temporaryPasswordBlob != "" {
-			_ = os.Remove(temporaryPasswordBlob)
-		}
-		return err
-	}
-	return nil
+	return args, temporaryPasswordBlob, nil
 }
 
 func relaunchCurrentArgsElevated(args []string) error {

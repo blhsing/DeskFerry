@@ -43,8 +43,8 @@ const recClipboard byte = 0x16
 const (
 	clipboardChunk = 256 << 10
 	// clipboardQueueLimit bounds the memory a copy being sent may hold.
-	clipboardQueueLimit = 16
-	clipboardDebounce   = 150 * time.Millisecond
+	clipboardQueueLimit    = 16
+	clipboardDebounce      = 150 * time.Millisecond
 	clipboardProgressEvery = 500 * time.Millisecond
 	// clipboardFreeMargin is kept free on the receiving disk.
 	clipboardFreeMargin = 64 << 20

@@ -248,7 +248,7 @@ func Main() {
 	var screenCount int
 	var setRDPDecodingModeFlag string
 	var tcpForwards tcpForwardFlag
-	var agentMCP, agentJSON, agentYield, agentScreenshotAfter bool
+	var agentMCP, agentJSON, agentLocal, agentYield, agentScreenshotAfter bool
 	var agentMaxWidth, agentMaxHeight, agentMinFPS int
 	flag.Var(&relayURLs, "relay-url", "relay room URL; repeat to add fallback URLs")
 	flag.StringVar(&listenAddr, "listen", "", "local RDP listen address")
@@ -267,8 +267,9 @@ func Main() {
 	flag.IntVar(&screenCount, "screen-count", 0, "number of streamed screenshots to save; 0 runs until interrupted")
 	flag.StringVar(&setRDPDecodingModeFlag, "set-rdp-decoding-mode", "", "set the machine RDP decoding policy (automatic, hardware, or software)")
 	flag.Var(&tcpForwards, "tcp-forward", "loopback TCP forward localPort=forwardPort (or forwardPort) for this run; repeat or separate with semicolons")
-	flag.BoolVar(&agentMCP, "agent-mcp", false, "serve the selected destination's screen to an AI agent as an MCP server on standard input and output")
-	flag.BoolVar(&agentJSON, "agent-json", false, "serve the selected destination's screen as JSON-lines actions on standard input and output")
+	flag.BoolVar(&agentMCP, "agent-mcp", false, "serve DeskFerry (destinations, relay status, RDP, WinRM, files, TCP forwards, Work services and live screens) to an AI agent as an MCP server on standard input and output")
+	flag.BoolVar(&agentJSON, "agent-json", false, "serve the same agent tools as JSON-lines actions on standard input and output")
+	flag.BoolVar(&agentLocal, "local", false, "with -agent-mcp or -agent-json: screen tools default to this PC's own screen through its Work service, without a relay")
 	flag.IntVar(&agentMaxWidth, "agent-max-width", 1920, "largest agent screenshot width; larger screens are scaled down")
 	flag.IntVar(&agentMaxHeight, "agent-max-height", 1080, "largest agent screenshot height; larger screens are scaled down")
 	flag.BoolVar(&agentYield, "agent-yield", true, "pause agent input while a person uses the Work PC's mouse or keyboard")
@@ -276,6 +277,10 @@ func Main() {
 	flag.IntVar(&agentMinFPS, "agent-min-fps", screenview.DefaultMinFPS, "frame rate below which the Work PC compresses changing areas; 0 sends everything losslessly")
 	flag.Parse()
 	agentMode := agentMCP || agentJSON
+	if agentLocal && !agentMode {
+		attachParentConsole()
+		log.Fatal("-local works only with -agent-mcp or -agent-json")
+	}
 	winRMCommandMode := winRMCommand != "" || winRMCommandFile != ""
 	screenOptions := screenview.CLIOptions{Screenshot: screenshot, StreamDirectory: screenshotStream, Interval: screenInterval, Count: screenCount}
 	screenCommandMode := screenOptions.Active()
@@ -350,7 +355,7 @@ func Main() {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		err := runScreenAgent(ctx, cfg, agentMCP, agentMinFPS, screenagent.Options{MaxWidth: agentMaxWidth, MaxHeight: agentMaxHeight, YieldToHuman: agentYield, ScreenshotAfter: agentScreenshotAfter})
+		err := runScreenAgent(ctx, agentModeOptions{MCP: agentMCP, MinFPS: agentMinFPS, Local: agentLocal, Destination: destinationFlag, Screen: screenagent.Options{MaxWidth: agentMaxWidth, MaxHeight: agentMaxHeight, YieldToHuman: agentYield, ScreenshotAfter: agentScreenshotAfter}})
 		if err != nil && !errors.Is(err, context.Canceled) {
 			log.Fatal(err)
 		}
@@ -458,6 +463,7 @@ func selectDestinationConfig(cfg *config, name string) error {
 		cfg.SelectedDestination = profile.Name
 		cfg.RDPUser = profile.WindowsUser
 		cfg.RoomProof = profile.RoomProof
+		cfg.Proxy = firstNonEmpty(profile.Proxy, cfg.Proxy, "env")
 		cfg.setRelayAddresses(profile.RelayAddrs)
 		return cfg.validate()
 	}
@@ -2039,6 +2045,33 @@ func (a *clientApp) prepareWindowsCredentialSave(cfg config, user, pass, port st
 		manager = newWinRMSessionManager(defaultWinRMSessionIdleTimeout)
 		a.winRMSession = manager
 	}
+	prepared, err := prepareWindowsLogin(ctx, manager, cfg, user, pass, port, needsQualification, passwordlessWasEnabled)
+	if err != nil {
+		a.onUI(func() {
+			a.saveWindowsButton.SetEnabled(true)
+			if pass == "" || passwordlessWasEnabled {
+				a.showError(fmt.Errorf("update Remote Desktop security on the Work computer: %w", err))
+				return
+			}
+			a.appendLog("Could not qualify local Windows username %s; saving it as entered: %v", user, err)
+			a.finishWindowsCredentialSave(cfg, user, pass)
+		})
+		return
+	}
+	a.onUI(func() {
+		a.saveWindowsButton.SetEnabled(true)
+		a.finishWindowsCredentialSave(cfg, prepared, pass)
+	})
+}
+
+// prepareWindowsLogin readies a Windows login on the Work computer over
+// WinRM before it is saved: it qualifies a bare local username with the
+// computer's name, and an empty password turns off Network Level
+// Authentication for passwordless Remote Desktop (a password after a
+// passwordless login turns it back on). It returns the username to save. A
+// failed Remote Desktop security change must stop the save; a failed
+// qualification may be ignored by saving the username as entered.
+func prepareWindowsLogin(ctx context.Context, manager *winRMSessionManager, cfg config, user, pass, port string, needsQualification, passwordlessWasEnabled bool) (string, error) {
 	// A WinRM dial to an offline Work agent retries for the whole relay
 	// window, so check presence first and fail within seconds instead.
 	checkCtx, checkCancel := context.WithTimeout(ctx, 7*time.Second)
@@ -2062,28 +2095,27 @@ func (a *clientApp) prepareWindowsCredentialSave(cfg config, user, pass, port st
 		const configureNLARDP = `$path = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp'; Set-ItemProperty -LiteralPath $path -Name UserAuthentication -Type DWord -Value 1; Set-ItemProperty -LiteralPath $path -Name SecurityLayer -Type DWord -Value 2`
 		_, err = manager.Execute(ctx, cfg.SelectedDestination, user, pass, configureNLARDP, port)
 	}
-	if err != nil {
-		a.onUI(func() {
-			a.saveWindowsButton.SetEnabled(true)
-			if pass == "" || passwordlessWasEnabled {
-				a.showError(fmt.Errorf("update Remote Desktop security on the Work computer: %w", err))
-				return
-			}
-			a.appendLog("Could not qualify local Windows username %s; saving it as entered: %v", user, err)
-			a.finishWindowsCredentialSave(cfg, user, pass)
-		})
-		return
-	}
-	a.onUI(func() {
-		a.saveWindowsButton.SetEnabled(true)
-		a.finishWindowsCredentialSave(cfg, user, pass)
-	})
+	return user, err
 }
 
 func (a *clientApp) finishWindowsCredentialSave(cfg config, user, pass string) {
-	if err := saveWindowsCredential(cfg, user, pass); err != nil {
+	cfg, err := persistWindowsLogin(cfg, user, pass, a.appendLog)
+	if err != nil {
 		a.showError(err)
 		return
+	}
+	a.setConfig(cfg)
+	a.closeWinRMSession()
+	_ = a.rdpPass.SetText("")
+	a.appendLog("Saved shared RDP, WinRM, and SMB login in Windows Credential Manager for destination %s.", cfg.SelectedDestination)
+}
+
+// persistWindowsLogin saves the selected destination's Windows login in
+// Credential Manager for RDP, WinRM and SMB, records the username in the
+// settings and refreshes the Remote Desktop profile.
+func persistWindowsLogin(cfg config, user, pass string, logf func(string, ...any)) (config, error) {
+	if err := saveWindowsCredential(cfg, user, pass); err != nil {
+		return cfg, err
 	}
 	cfg.RDPUser = user
 	if profile := cfg.selectedProfile(); profile != nil {
@@ -2091,16 +2123,12 @@ func (a *clientApp) finishWindowsCredentialSave(cfg config, user, pass string) {
 		profile.PasswordlessRDP = pass == ""
 	}
 	if err := saveSettingsConfig(cfg); err != nil {
-		a.showError(err)
-		return
+		return cfg, err
 	}
-	a.setConfig(cfg)
-	a.closeWinRMSession()
 	if _, err := writeMSTSCRDPFile(cfg); err != nil {
-		a.appendLog("Saved Windows login, but could not update the Remote Desktop profile: %v", err)
+		logf("Saved Windows login, but could not update the Remote Desktop profile: %v", err)
 	}
-	_ = a.rdpPass.SetText("")
-	a.appendLog("Saved shared RDP, WinRM, and SMB login in Windows Credential Manager for destination %s.", cfg.SelectedDestination)
+	return cfg, nil
 }
 
 func windowsUserNeedsQualification(user string) bool {

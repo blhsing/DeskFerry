@@ -33,7 +33,7 @@ func newFakeClipboard(t *testing.T) *fakeClipboard {
 }
 
 func (f *fakeClipboard) Watch(ctx context.Context) (<-chan struct{}, error) { return f.changes, nil }
-func (f *fakeClipboard) Sequence() uint32                                    { return f.seq.Load() }
+func (f *fakeClipboard) Sequence() uint32                                   { return f.seq.Load() }
 func (f *fakeClipboard) Read() (*clipdata.Data, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
