@@ -126,14 +126,15 @@ public class AudioReceiverTest {
     public void alignGivesUpOnSilenceOrUnrelatedSound() {
         short[] silence = new short[2 * 6000];
         short[] candidate = tone(0, 12000);
-        assertEquals(-1, AudioReceiver.align(silence, silence.length, candidate, candidate.length));
+        assertEquals(AudioReceiver.SILENT, AudioReceiver.align(silence, silence.length, candidate, candidate.length));
         short[] noise = new short[2 * 12000];
         java.util.Random random = new java.util.Random(1);
         for (int i = 0; i < noise.length; i++) noise[i] = (short) (random.nextGaussian() * 5000);
         short[] reference = tone(0, 6000);
-        assertEquals(-1, AudioReceiver.align(reference, reference.length, noise, noise.length));
-        // A candidate shorter than the reference cannot hold it.
-        assertEquals(-1, AudioReceiver.align(candidate, candidate.length, reference, reference.length));
+        assertEquals(AudioReceiver.NO_MATCH, AudioReceiver.align(reference, reference.length, noise, noise.length));
+        // A candidate shorter than the matched stretch cannot hold it.
+        short[] brief = tone(0, AudioReceiver.MATCH - 1);
+        assertEquals(AudioReceiver.NO_MATCH, AudioReceiver.align(candidate, candidate.length, brief, brief.length));
     }
 
     @Test
@@ -252,7 +253,7 @@ public class AudioReceiverTest {
         int chunk = 480;
         int total = 48000 * 6;
         int switchEvery = 48000;
-        int overlap = 400 * 48;
+        int overlap = 500 * 48;
         int next = 0;
         for (int frame = 0; frame < total; frame += chunk) {
             if (frame % switchEvery == 0 && next < tiers.length) {
@@ -308,7 +309,7 @@ public class AudioReceiverTest {
             return new PassThrough(f[0], f[1]);
         }, (samples, offset, length) -> playedFrames[0] += length / 2);
         receiver.switchListener = (p, held, fresh, start, continueAt, fade) -> {
-            assertEquals(-1, start);
+            assertEquals(AudioReceiver.SILENT, start);
             continueAts.add(continueAt);
         };
         for (int frame = 0; frame < 48000; frame += 480) {
@@ -323,16 +324,105 @@ public class AudioReceiverTest {
         }
         assertEquals(1, continueAts.size());
         assertEquals(2, receiver.currentStream());
-        assertEquals(AudioReceiver.MATCH, (int) continueAts.get(0)); // the played history's length
+        assertEquals(AudioReceiver.MATCH + AudioReceiver.SLACK, (int) continueAts.get(0)); // the played history's length
     }
 
     @Test
-    public void holdsBackFortyMilliseconds() throws IOException {
+    public void holdsBackNinetyMilliseconds() throws IOException {
         int[] playedFrames = new int[1];
         AudioReceiver receiver = new AudioReceiver((tag, data, offset, length) -> new PassThrough(48000, 2),
                 (samples, offset, length) -> playedFrames[0] += length / 2);
         byte[] record = tagged(AudioReceiver.TAG_AAC, 1, 0, toBytes(tone(0, 4800)));
         receiver.add(record, 0, record.length);
         assertEquals(4800 - AudioReceiver.HOLD, playedFrames[0]);
+    }
+
+    /**
+     * Replays the decoded streams the Go sweep test recorded (run it with DESKFERRY_AUDIO_DUMP
+     * set) and checks every switch keeps the sweep in place. Skipped without the recording.
+     */
+    @Test
+    public void replayedRealSwitchesKeepTheSoundInPlace() throws IOException {
+        String path = System.getenv("DESKFERRY_AUDIO_DUMP");
+        org.junit.Assume.assumeTrue("set DESKFERRY_AUDIO_DUMP to a recording", path != null && !path.isEmpty());
+        java.nio.ByteBuffer dump = java.nio.ByteBuffer.wrap(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(path)))
+                .order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        short[][] pending = new short[1][];
+        List<Short> played = new ArrayList<>();
+        AudioReceiver receiver = new AudioReceiver((tag, data, offset, length) -> new AudioReceiver.StreamDecoder() {
+            @Override
+            public AudioReceiver.Decoded decode(int t, byte[] d, int o, int l) {
+                return new AudioReceiver.Decoded(pending[0], 48000, 2);
+            }
+
+            @Override
+            public void close() {}
+        }, (samples, offset, length) -> {
+            for (int i = 0; i < length; i++) played.add(samples[offset + i]);
+        });
+        List<Integer> starts = new ArrayList<>();
+        receiver.switchListener = (p, held, fresh, start, continueAt, fade) -> starts.add(start);
+        while (dump.remaining() > 0) {
+            int id = dump.getShort() & 0xFFFF;
+            short[] pcm = new short[dump.getInt()];
+            dump.asShortBuffer().get(pcm);
+            dump.position(dump.position() + 2 * pcm.length);
+            pending[0] = pcm;
+            byte[] record = tagged(AudioReceiver.TAG_AAC, id, 0, new byte[1]);
+            receiver.add(record, 0, record.length);
+        }
+        double[] mono = new double[played.size() / 2];
+        for (int i = 0; i < mono.length; i++) mono[i] = (played.get(2 * i) + (double) played.get(2 * i + 1)) / 2;
+        int position = 0;
+        double best = -2;
+        for (int o = 0; o < 4 * 48000; o++) {
+            double c = sweepScore(mono, 12000, o);
+            if (c > best) {
+                best = c;
+                position = o;
+            }
+        }
+        int worst = 0;
+        for (int at = 12000; at + 2400 <= mono.length; at += 960) {
+            int found = position;
+            double score = -2;
+            for (int o = position - 8; o <= position + 8; o++) {
+                double c = sweepScore(mono, at, o);
+                if (c > score) {
+                    score = c;
+                    found = o;
+                }
+            }
+            if (score < 0.9) {
+                for (int o = position - 6000; o <= position + 6000; o++) {
+                    double c = sweepScore(mono, at, o);
+                    if (c > score) {
+                        score = c;
+                        found = o;
+                    }
+                }
+            }
+            worst = Math.max(worst, Math.abs(found - position));
+            position = found;
+        }
+        // Every switch found where the new stream continues (the recording switches 16 times).
+        assertEquals(16, starts.size());
+        for (int start : starts) assertTrue("a switch did not line up: " + starts, start != AudioReceiver.NO_MATCH && start != AudioReceiver.SILENT);
+        // Low tiers' coding noise moves the estimate by a few frames; a misaligned switch moves
+        // it by hundreds.
+        assertTrue("played " + mono.length + " frames; the sound moved by up to " + worst + " frames", worst <= 8 && mono.length > 48000 * 20);
+    }
+
+    /** Normalised correlation of 2400 played frames from {@code at} with the Go test's sweep. */
+    private static double sweepScore(double[] mono, int at, int offset) {
+        double pr = 0, rr = 0, pp = 0;
+        for (int i = at; i < at + 2400; i += 2) {
+            double t = (i + offset) / 48000.0;
+            double r = Math.sin(2 * Math.PI * 600 * t - 1200 * Math.cos(Math.PI * t / 2));
+            pr += mono[i] * r;
+            rr += r * r;
+            pp += mono[i] * mono[i];
+        }
+        return pr / Math.sqrt(rr * pp + 1e-9);
     }
 }

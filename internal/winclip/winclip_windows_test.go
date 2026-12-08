@@ -10,6 +10,7 @@ import (
 	"image/png"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -139,4 +140,45 @@ func TestListFilesStreamsLargeFiles(t *testing.T) {
 	if files[0].Source != big || files[0].Size != 3<<20 || files[0].Data != nil || files[0].Path != "big.bin" {
 		t.Fatalf("file %+v", files[0])
 	}
+}
+
+// TestManualReadsAnExplorerStyleFileCopy copies a file through an OLE data
+// object, as Windows Forms programs do, handing the data over at once, and
+// reads it back. It replaces the
+// clipboard, so it runs only with DESKFERRY_CLIPBOARD_TEST=1.
+func TestManualReadsAnExplorerStyleFileCopy(t *testing.T) {
+	if os.Getenv("DESKFERRY_CLIPBOARD_TEST") != "1" {
+		t.Skip("set DESKFERRY_CLIPBOARD_TEST=1 to use this PC's clipboard")
+	}
+	file := filepath.Join(t.TempDir(), "copied.bin")
+	if err := os.WriteFile(file, make([]byte, 4096), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	script := "Add-Type -AssemblyName System.Windows.Forms; $l = New-Object System.Collections.Specialized.StringCollection; [void]$l.Add('" + file + "'); $d = New-Object System.Windows.Forms.DataObject; $d.SetFileDropList($l); [System.Windows.Forms.Clipboard]::SetDataObject($d, $true); Start-Sleep 4"
+	before := Sequence()
+	cmd := exec.Command("powershell", "-NoProfile", "-Sta", "-Command", script)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer cmd.Wait()
+	for deadline := time.Now().Add(15 * time.Second); Sequence() == before; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the copy never reached the clipboard")
+		}
+	}
+	time.Sleep(200 * time.Millisecond)
+	started := time.Now()
+	data, err := Read()
+	t.Logf("read took %s", time.Since(started))
+	if err != nil || data == nil {
+		t.Fatalf("read: %v %v", data, err)
+	}
+	for _, item := range data.Items {
+		t.Logf("item %s (%d bytes)", item.Format, len(item.Data))
+	}
+	t.Logf("omitted %v; notes %s", data.Omitted, lastReadProblem)
+	if len(data.Files) != 1 || data.Files[0].Size != 4096 {
+		t.Fatalf("files %+v", data.Files)
+	}
+	t.Logf("read %s", data.Summary())
 }

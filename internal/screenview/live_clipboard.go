@@ -542,6 +542,7 @@ func (h *clipboardHub) watch(ctx context.Context) {
 		h.opts.Logf("clipboard sync unavailable: %v", err)
 		return
 	}
+	h.opts.Logf("clipboard sync: watching this PC's clipboard")
 	for {
 		if !debounce(ctx, changes) {
 			return
@@ -549,10 +550,13 @@ func (h *clipboardHub) watch(ctx context.Context) {
 		h.mu.Lock()
 		peer := h.peer
 		h.mu.Unlock()
+		seq := h.opts.Source.Sequence()
 		if peer == nil || !h.opts.Control() || h.off.Load() {
+			h.opts.Logf("clipboard sync: copy %d not sent (channel open %t, in control %t, sync on %t)", seq, peer != nil, h.opts.Control(), !h.off.Load())
 			continue
 		}
-		if seq := h.opts.Source.Sequence(); seq != 0 && seq == h.setSeq.Load() {
+		if seq != 0 && seq == h.setSeq.Load() {
+			h.opts.Logf("clipboard sync: copy %d came from the viewer", seq)
 			continue // the copy the viewer just sent us
 		}
 		data, err := h.opts.Source.Read()
@@ -561,9 +565,11 @@ func (h *clipboardHub) watch(ctx context.Context) {
 			continue
 		}
 		if data == nil {
+			h.opts.Logf("clipboard sync: copy %d is empty", seq)
 			continue
 		}
 		if digest := data.Digest(); digest == h.last {
+			h.opts.Logf("clipboard sync: copy %d is the one just synced", seq)
 			continue // a viewer on this same PC wrote it back
 		} else {
 			h.last = digest

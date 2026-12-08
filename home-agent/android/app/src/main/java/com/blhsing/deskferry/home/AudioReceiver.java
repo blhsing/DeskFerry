@@ -23,14 +23,35 @@ final class AudioReceiver {
     /** One FLAC frame. */
     static final int TAG_FLAC = 4;
 
-    /** Decoded audio kept back (frames, about 40 ms) so a switch can crossfade from it. */
-    static final int HOLD = 2048;
+    // Tiers reach the viewer with different delays (their codecs' own plus the frames encoders
+    // and decoders wait for), so a new stream can run up to about 80 ms ahead of or behind the
+    // old one. See the Go reference for the measurements behind these values.
+
+    /**
+     * Decoded audio kept back (frames, 90 ms) so a switch can crossfade from it even into a new
+     * stream that is behind.
+     */
+    static final int HOLD = 4320;
     /** How much of the old stream is matched against the new one (frames, 100 ms). */
     static final int MATCH = 4800;
-    /** How much of the new stream must be decoded to switch (frames, 200 ms). */
-    static final int NEED = 9600;
+    /**
+     * How far before the old stream's newest audio the matched stretch ends (frames, 100 ms), so
+     * a new stream that is behind has it too.
+     */
+    static final int SLACK = 4800;
+    /** How much of the new stream must be decoded to switch (frames, 280 ms). */
+    static final int NEED = 13440;
+    /** How much more of the new stream to wait for when the streams did not match yet. */
+    static final int RETRY = 960;
+    /** When to stop waiting for a match (frames of the new stream, 500 ms). */
+    static final int GIVE_UP = 24000;
+    /** The normalised correlation a match needs. */
+    static final double MATCH_SCORE = 0.8;
     /** Crossfade length (frames, 20 ms). */
     static final int FADE = 960;
+    /** align() results that are not a frame. */
+    static final int NO_MATCH = Integer.MIN_VALUE;
+    static final int SILENT = Integer.MIN_VALUE + 1;
 
     /** One decoded piece of a stream. */
     static final class Decoded {
@@ -120,6 +141,8 @@ final class AudioReceiver {
         final StreamDecoder decoder;
         /** 48 kHz stereo, not yet played. */
         final Samples pcm = new Samples();
+        /** Frames decoded so far. */
+        long received;
 
         Stream(int id, StreamDecoder decoder) {
             this.id = id;
@@ -136,8 +159,12 @@ final class AudioReceiver {
     private final Output output;
     private Stream current;
     private Stream next;
-    /** The last MATCH frames given to the output. */
+    /** The last MATCH + SLACK frames given to the output. */
     private final Samples played = new Samples();
+    /** Frames of the new stream the next attempt to switch waits for. */
+    private int nextTry;
+    /** Frames the old stream had decoded at the last attempt. */
+    private long oldReceived;
     SwitchListener switchListener;
 
     AudioReceiver(DecoderFactory factory, Output output) {
@@ -177,14 +204,16 @@ final class AudioReceiver {
             } else {
                 if (next != null) next.decoder.close();
                 next = stream;
+                nextTry = NEED;
             }
         }
         Decoded decoded = stream.decoder.decode(parsed.tag, parsed.array, parsed.dataOffset, parsed.dataLength);
         if (decoded != null && decoded.pcm.length > 0) {
             short[] pcm = resample(decoded.pcm, decoded.rate, decoded.channels, OUTPUT_RATE, OUTPUT_CHANNELS);
             stream.pcm.append(pcm, 0, pcm.length);
+            stream.received += pcm.length / 2;
         }
-        if (next != null && next.pcm.frames() >= NEED) switchStreams();
+        if (next != null && next.pcm.frames() >= nextTry) switchStreams();
         flush();
     }
 
@@ -206,7 +235,7 @@ final class AudioReceiver {
     private void play(short[] samples, int offset, int count) {
         if (count <= 0) return;
         played.append(samples, offset, count);
-        int keep = MATCH * 2;
+        int keep = (MATCH + SLACK) * 2;
         if (played.length > keep) played.dropFront(played.length - keep);
         output.play(samples, offset, count);
     }
@@ -225,7 +254,16 @@ final class AudioReceiver {
         // begin played.frames() later.
         int continueAt = start + played.frames();
         int fade = Math.min(FADE, old.pcm.frames());
-        if (start < 0 || continueAt < 0 || continueAt + fade > fresh.pcm.frames()) {
+        boolean matched = start != NO_MATCH && start != SILENT && continueAt >= 0 && continueAt + fade <= fresh.pcm.frames();
+        boolean oldFlowing = nextTry == NEED || old.received > oldReceived;
+        if (!matched && start != SILENT && fresh.pcm.frames() < GIVE_UP && oldFlowing) {
+            // Not lined up yet (the new stream may still be warming up, or be behind): keep
+            // playing the old stream and try again with more of the new one.
+            nextTry = fresh.pcm.frames() + RETRY;
+            oldReceived = old.received;
+            return;
+        }
+        if (!matched) {
             // No usable match (for example silence): cut at the end of the held audio, which is
             // inaudible in silence.
             continueAt = Math.max(0, Math.min(fresh.pcm.frames() - fade, played.frames()));
@@ -260,20 +298,22 @@ final class AudioReceiver {
 
     /**
      * Returns the frame of {@code candidate} where {@code reference} starts, by normalised
-     * cross-correlation of their mono mixes over the reference's last MATCH frames; -1 when they
-     * do not match (silence or unrelated sound). Both are interleaved stereo.
+     * cross-correlation of their mono mixes over the MATCH frames of the reference that end SLACK
+     * frames before its end; NO_MATCH when they do not match, SILENT when the sound is too quiet
+     * to line up. Both are interleaved stereo.
      */
     static int align(short[] reference, int referenceLength, short[] candidate, int candidateLength) {
         double[] ref = monoMix(reference, referenceLength);
         double[] cand = monoMix(candidate, candidateLength);
-        if (ref.length == 0 || cand.length < ref.length) return -1;
-        int windowStart = Math.max(0, ref.length - MATCH);
-        int window = ref.length - windowStart;
+        int end = ref.length - SLACK;
+        if (end <= 0 || cand.length < MATCH) return NO_MATCH;
+        int windowStart = Math.max(0, end - MATCH);
+        int window = end - windowStart;
         double windowEnergy = 0;
         for (int i = 0; i < window; i++) windowEnergy += ref[windowStart + i] * ref[windowStart + i];
-        if (windowEnergy < window * 100.0) return -1; // too quiet to line up by sound
-        int best = -1;
-        double bestScore = 0.6;
+        if (windowEnergy < window * 100.0) return SILENT;
+        int best = NO_MATCH;
+        double bestScore = MATCH_SCORE;
         // Running energy of the candidate window.
         double energy = 0;
         for (int i = 0; i < window; i++) energy += cand[i] * cand[i];
@@ -292,7 +332,7 @@ final class AudioReceiver {
                 bestScore = score;
             }
         }
-        return best < 0 ? -1 : best - windowStart;
+        return best == NO_MATCH ? NO_MATCH : best - windowStart;
     }
 
     private static double[] monoMix(short[] samples, int length) {

@@ -72,9 +72,19 @@ type clipboardSession struct {
 
 func startClipboardSession(t *testing.T, ctx context.Context) *clipboardSession {
 	t.Helper()
+	work := newFakeClipboard(t)
+	session := startClipboardSessionWith(t, ctx, work)
+	session.work = work
+	return session
+}
+
+// startClipboardSessionWith runs the session with source as the Work PC's
+// clipboard.
+func startClipboardSessionWith(t *testing.T, ctx context.Context, source ClipboardSource) *clipboardSession {
+	t.Helper()
 	serverSide, clientSide := net.Pipe()
 	key := DeriveScreenKey("room", "secret")
-	session := &clipboardSession{work: newFakeClipboard(t), received: make(chan *clipdata.Data, 8), events: make(chan ClipboardEvent, 1024)}
+	session := &clipboardSession{received: make(chan *clipdata.Data, 8), events: make(chan ClipboardEvent, 1024)}
 	var serveMu sync.Mutex
 	var serve func(io.ReadWriteCloser)
 	listen := func(token string, s func(io.ReadWriteCloser)) (func(), error) {
@@ -94,7 +104,7 @@ func startClipboardSession(t *testing.T, ctx context.Context) *clipboardSession 
 		}
 		_ = ServeLive(context.Background(), serverSide, request, LiveServerOptions{
 			ScreenKey: key, ControlAllowed: true, Source: newFakeSource(200, 130), Host: &fakeHost{}, Logf: t.Logf,
-			Clipboard: session.work, ClipboardListen: listen,
+			Clipboard: source, ClipboardListen: listen,
 		})
 		_ = serverSide.Close()
 	}()

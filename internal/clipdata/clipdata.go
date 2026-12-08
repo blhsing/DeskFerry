@@ -35,12 +35,16 @@ type Item struct {
 
 // File is a copied file or folder; Path is relative and uses "/". Its
 // content is Data, or the file at Source when Source is set (Size bytes).
+// OpenSource, when set, opens Source in place of os.Open, for a file only
+// another identity can open (a Work PC user's mapped drive, say); it does
+// not travel.
 type File struct {
-	Path   string
-	Dir    bool
-	Data   []byte
-	Source string
-	Size   int64
+	Path       string
+	Dir        bool
+	Data       []byte
+	Source     string
+	Size       int64
+	OpenSource func() (io.ReadCloser, error) `json:"-"`
 }
 
 // Length is the file's size in bytes.
@@ -57,6 +61,9 @@ func (f File) Length() int64 {
 // Open returns the file's content.
 func (f File) Open() (io.ReadCloser, error) {
 	if f.Source != "" {
+		if f.OpenSource != nil {
+			return f.OpenSource()
+		}
 		return os.Open(f.Source)
 	}
 	return io.NopCloser(strings.NewReader(string(f.Data))), nil

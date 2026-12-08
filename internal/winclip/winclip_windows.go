@@ -33,6 +33,11 @@ var (
 	procCloseClipboard             = user32.NewProc("CloseClipboard")
 	procEmptyClipboard             = user32.NewProc("EmptyClipboard")
 	procEnumClipboardFormats       = user32.NewProc("EnumClipboardFormats")
+	procCountClipboardFormats      = user32.NewProc("CountClipboardFormats")
+	procIsClipboardFormatAvailable = user32.NewProc("IsClipboardFormatAvailable")
+	procOpenInputDesktop           = user32.NewProc("OpenInputDesktop")
+	procSetThreadDesktop           = user32.NewProc("SetThreadDesktop")
+	procCloseDesktop               = user32.NewProc("CloseDesktop")
 	procGetClipboardData           = user32.NewProc("GetClipboardData")
 	procSetClipboardData           = user32.NewProc("SetClipboardData")
 	procGetClipboardFormatNameW    = user32.NewProc("GetClipboardFormatNameW")
@@ -117,13 +122,19 @@ func formatName(id uint32) string {
 	return syscall.UTF16ToString(buf[:n])
 }
 
+// lastReadProblem records why the last clipboard item could not be read,
+// for the error a fully unreadable clipboard reports.
+var lastReadProblem string
+
 func globalBytes(handle uintptr) []byte {
-	size, _, _ := procGlobalSize.Call(handle)
+	size, _, sizeErr := procGlobalSize.Call(handle)
 	if size == 0 {
+		lastReadProblem = fmt.Sprintf("GlobalSize: %v", sizeErr)
 		return nil
 	}
-	ptr, _, _ := procGlobalLock.Call(handle)
+	ptr, _, lockErr := procGlobalLock.Call(handle)
 	if ptr == 0 {
+		lastReadProblem = fmt.Sprintf("GlobalLock: %v", lockErr)
 		return nil
 	}
 	defer procGlobalUnlock.Call(handle)
@@ -133,8 +144,9 @@ func globalBytes(handle uintptr) []byte {
 }
 
 func clipboardBytes(id uint32) []byte {
-	handle, _, _ := procGetClipboardData.Call(uintptr(id))
+	handle, _, callErr := procGetClipboardData.Call(uintptr(id))
 	if handle == 0 {
+		lastReadProblem = fmt.Sprintf("GetClipboardData(%d): %v", id, callErr)
 		return nil
 	}
 	return globalBytes(handle)
@@ -147,6 +159,33 @@ func clipboardBytes(id uint32) []byte {
 // keeps it out too. It returns nil without an error when the clipboard is
 // empty.
 func Read() (*clipdata.Data, error) {
+	var data *clipdata.Data
+	var err error
+	onInputDesktop(func() { data, err = read() })
+	return data, err
+}
+
+// onInputDesktop runs fn on a new thread attached to the input desktop.
+// Windows hands clipboard data only to threads on the active desktop, and
+// DeskFerry's capture helper (LocalSystem) starts elsewhere; it also ties an
+// open clipboard to the thread that opened it. The thread is discarded
+// afterwards, since it stays locked when the goroutine ends.
+func onInputDesktop(fn func()) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runtime.LockOSThread()       // never unlocked: the thread exits with the goroutine
+		const desktopAccess = 0x01FF // DESKTOP_* rights for clipboard and windows
+		if desktop, _, _ := procOpenInputDesktop.Call(0, 0, desktopAccess); desktop != 0 {
+			defer procCloseDesktop.Call(desktop)
+			procSetThreadDesktop.Call(desktop)
+		}
+		fn()
+	}()
+	<-done
+}
+
+func read() (*clipdata.Data, error) {
 	if err := open(); err != nil {
 		return nil, err
 	}
@@ -156,14 +195,16 @@ func Read() (*clipdata.Data, error) {
 	var dib []byte
 	var pngRaw []byte
 	virtualFiles := false
+	var enumErr error
+	formats := 0
 	func() {
 		defer procCloseClipboard.Call()
-		for id := uint32(0); ; {
-			next, _, _ := procEnumClipboardFormats.Call(uintptr(id))
-			if next == 0 {
-				break
-			}
-			id = uint32(next)
+		count, _, _ := procCountClipboardFormats.Call()
+		formats = int(count)
+		lastReadProblem = ""
+		seen := map[uint32]bool{}
+		handle := func(id uint32) {
+			seen[id] = true
 			switch {
 			case id == cfUnicodeText:
 				if raw := clipboardBytes(id); raw != nil {
@@ -232,6 +273,34 @@ func Read() (*clipdata.Data, error) {
 				}
 			}
 		}
+		for id := uint32(0); ; {
+			next, _, callErr := procEnumClipboardFormats.Call(uintptr(id))
+			if next == 0 {
+				if errno, ok := callErr.(syscall.Errno); ok && errno != 0 {
+					enumErr = fmt.Errorf("list the clipboard's formats: %w", errno)
+				}
+				break
+			}
+			id = uint32(next)
+			lastReadProblem += fmt.Sprintf(" [format %d]", id)
+			handle(id)
+		}
+		// Listing can stop early when a LocalSystem process (the Work PC's
+		// capture helper) reads a user's clipboard; ask for the formats that
+		// matter directly too.
+		probe := []uint32{cfUnicodeText, cfHDrop, cfDIBV5, cfDIB, cfEnhMetaFile}
+		for _, name := range []string{"HTML Format", "Rich Text Format", "PNG", "Biff12", "Biff8", "XML Spreadsheet", "Csv", "FileGroupDescriptorW",
+			"ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"} {
+			probe = append(probe, register(name))
+		}
+		for _, id := range probe {
+			if id != 0 && !seen[id] {
+				if available, _, _ := procIsClipboardFormatAvailable.Call(uintptr(id)); available != 0 {
+					lastReadProblem += fmt.Sprintf(" [probed %d]", id)
+					handle(id)
+				}
+			}
+		}
 	}()
 	switch {
 	case pngRaw != nil:
@@ -253,6 +322,9 @@ func Read() (*clipdata.Data, error) {
 		data.Omitted = append(data.Omitted, "attachments copied from a program such as Outlook (save them as files first)")
 	}
 	if data.Empty() && len(data.Omitted) == 0 {
+		if enumErr != nil || formats > 0 {
+			return nil, fmt.Errorf("the clipboard has %d formats but none could be read (%v; %s)", formats, enumErr, lastReadProblem)
+		}
 		return nil, nil
 	}
 	return data, nil
@@ -338,6 +410,12 @@ func dropFiles(paths []string) []byte {
 // copy from data.FilesDir when they were received there, otherwise they are
 // written under filesDir first.
 func Write(data *clipdata.Data, filesDir string) error {
+	var err error
+	onInputDesktop(func() { err = write(data, filesDir) })
+	return err
+}
+
+func write(data *clipdata.Data, filesDir string) error {
 	type entry struct {
 		id      uint32
 		bytes   []byte

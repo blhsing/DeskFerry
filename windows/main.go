@@ -60,7 +60,7 @@ func workServiceInvocation(args []string) bool {
 	for _, arg := range args {
 		name := strings.ToLower(strings.SplitN(arg, "=", 2)[0])
 		switch name {
-		case "-service", "-install", "-uninstall", "-status", "-self-test", "-update-service", "-screen-capture-helper":
+		case "-service", "-install", "-uninstall", "-status", "-self-test", "-update-service", "-screen-capture-helper", "-clipboard-user-helper":
 			return true
 		}
 	}

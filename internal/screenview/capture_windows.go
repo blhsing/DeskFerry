@@ -373,7 +373,7 @@ func RunCaptureHelper(opts HelperOptions) error {
 			Audio:           WindowsAudioSource,
 			AudioEncoders:   WindowsAudioEncoders,
 			Mic:             mic,
-			Clipboard:       NewWindowsClipboard(WorkClipboardRoot()),
+			Clipboard:       NewSessionClipboard(WorkClipboardRoot()),
 			ClipboardListen: ListenClipboardPipes,
 		})
 	}

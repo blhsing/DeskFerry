@@ -180,7 +180,16 @@ func Main() {
 	flag.BoolVar(&statusMode, "status", false, "print Windows service status")
 	flag.BoolVar(&selfTestMode, "self-test", false, "test local RDP and relay WebSocket connectivity")
 	flag.StringVar(&updateServiceTarget, "update-service", "", "replace the installed service executable and restart it")
+	clipboardUserHelper := flag.Bool(strings.TrimPrefix(screenview.UserClipboardHelperArg, "-"), false, "internal clipboard process run as the signed-in user for the screen helper")
 	flag.Parse()
+	if *clipboardUserHelper {
+		// Standard output carries the clipboard; nothing else may be written there.
+		log.SetOutput(io.Discard)
+		if err := screenview.RunUserClipboardHelper(); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	if screenCaptureHelper {
 		// The helper's standard error is discarded, so keep its log, including
 		// a crash's stack trace, in its own diagnostic log.

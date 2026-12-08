@@ -262,14 +262,22 @@ Tagged audio records (`0x17`) replace `0x14` for such clients:
   sent first on each FLAC stream; `4` one FLAC frame.
 
 Switching cannot be heard: when the tier changes, the Work PC keeps the old
-stream going for 400 ms beside the new one. The client always holds back
-about 40 ms of decoded sound; once it has decoded 200 ms of the new stream it
-finds where the new stream continues what it played — by normalised
-cross-correlation of the last 100 ms played and held against the new stream
-(both resampled to 48 kHz stereo), which absorbs the codecs' different
-delays — then crossfades from the held old sound into the new stream over
-20 ms (raised cosine) and drops the old stream. When the sound is too quiet
-to line up, it cuts at the end of the held sound, which is inaudible.
+stream going for 500 ms beside the new one (400 ms before 0.18.3). Streams
+reach the client with different delays — their codecs' own (none for FLAC and
+Windows' AAC, 1024 frames for DeskFerry's AAC at 48 kHz, 1536 at 32 kHz, 2048
+at 24 kHz) plus the frames encoders and decoders wait for — so a new stream
+can run up to about 80 ms ahead of or behind the old one. The client always
+holds back 90 ms of decoded sound. Once it has decoded 280 ms of the new
+stream it finds where the new stream continues what it played, by normalised
+cross-correlation (at least 0.8) of 100 ms of played and held sound ending
+100 ms before the newest, so a new stream that is behind has it too, against
+the whole new stream (both resampled to 48 kHz stereo). It then crossfades
+from the held old sound into the new stream over 20 ms (raised cosine) and
+drops the old stream. When nothing matches yet (the new stream's codec may
+still be warming up), it keeps playing the old stream and tries again every
+20 ms of new sound, until the new stream has 500 ms or the old one stops
+arriving. When the sound is too quiet to line up, or nothing matched by then,
+it cuts at the end of the held sound, which is inaudible in silence.
 Records of an older stream arriving after the switch are ignored.
 `internal/screenview/live_audio_tiers.go` (`AudioReceiver`) is the reference
 implementation; viewers convert every tier to 48 kHz stereo before mixing,

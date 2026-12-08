@@ -14,10 +14,19 @@
   const OUTPUT_RATE = 48000;
   const TAG_AAC = 1, TAG_FLAC_CONFIG = 3, TAG_FLAC = 4;
   const RECORD_HEADER = 11;
-  const HOLD = 2048;   // frames held back (about 40 ms) for a crossfade
-  const MATCH = 4800;  // 100 ms of played sound matched against a new stream
-  const NEED = 9600;   // 200 ms of a new stream decoded before switching
-  const FADE = 960;    // 20 ms raised-cosine crossfade
+  // Tiers reach the viewer with different delays (their codecs' own plus the
+  // frames encoders and decoders wait for), so a new stream can run up to
+  // about 80 ms ahead of or behind the old one; see AudioReceiver in
+  // internal/screenview/live_audio_tiers.go for the measurements.
+  const HOLD = 4320;     // frames held back (90 ms), enough to crossfade into a stream that is behind
+  const MATCH = 4800;    // 100 ms of played sound matched against a new stream
+  const SLACK = 4800;    // the matched sound ends 100 ms before the newest, so a stream that is behind has it
+  const NEED = 13440;    // 280 ms of a new stream decoded before switching
+  const RETRY = 960;     // how much more of the new stream to wait for when it did not match yet
+  const GIVE_UP = 24000; // stop waiting for a match after 500 ms of the new stream
+  const MATCH_SCORE = 0.8;
+  const FADE = 960;      // 20 ms raised-cosine crossfade
+  const NO_MATCH = 'no-match', SILENT = 'silent'; // alignStreams results that are not a frame
   // Below this mean square (the reference's 100 in 16-bit units) the sound
   // is too quiet to line up.
   const QUIET = 100 / (32768 * 32768);
@@ -75,21 +84,24 @@
   }
 
   // alignStreams returns the frame of candidate where reference starts, by
-  // normalised cross-correlation of their mono mixes over reference's last
-  // MATCH frames; -1 when they do not match (silence or unrelated sound).
-  function alignStreams(reference, candidate, match) {
+  // normalised cross-correlation of their mono mixes over the match frames of
+  // reference that end slack frames before its end; NO_MATCH when they do not
+  // match, SILENT when the sound is too quiet to line up.
+  function alignStreams(reference, candidate, match, slack) {
     match = match || MATCH;
+    slack = slack === undefined ? SLACK : slack;
     const ref = monoMix(reference), cand = monoMix(candidate);
-    if (!ref.length || cand.length < ref.length) return -1;
-    const offset = Math.max(0, ref.length - match);
-    const window = ref.subarray(offset), n = window.length;
+    const end = ref.length - slack;
+    if (end <= 0 || cand.length < match) return NO_MATCH;
+    const offset = Math.max(0, end - match);
+    const window = ref.subarray(offset, end), n = window.length;
     let windowEnergy = 0;
     for (let i = 0; i < n; i++) windowEnergy += window[i] * window[i];
-    if (windowEnergy < n * QUIET) return -1;
+    if (windowEnergy < n * QUIET) return SILENT;
     // Running energy of the candidate under the window.
     let energy = 0;
     for (let i = 0; i < n; i++) energy += cand[i] * cand[i];
-    let best = -1, bestScore = 0.6;
+    let best = NO_MATCH, bestScore = MATCH_SCORE;
     for (let lag = 0; lag + n <= cand.length; lag++) {
       if (lag > 0) energy += cand[lag + n - 1] * cand[lag + n - 1] - cand[lag - 1] * cand[lag - 1];
       if (energy <= 0) continue;
@@ -98,7 +110,7 @@
       const score = dot / Math.sqrt(windowEnergy * energy);
       if (score > bestScore) { best = lag; bestScore = score; }
     }
-    return best < 0 ? -1 : best - offset;
+    return best === NO_MATCH ? NO_MATCH : best - offset;
   }
 
   // crossfade mixes fade frames of old (from its start) into fresh (from
@@ -137,7 +149,10 @@
       this.hold = settings.hold || HOLD;
       this.match = settings.match || MATCH;
       this.need = settings.need || NEED;
+      this.slack = settings.slack === undefined ? SLACK : settings.slack;
       this.fade = settings.fade || FADE;
+      this.nextTry = this.need;
+      this.oldReceived = 0;
       this.onSwitch = settings.onSwitch || null;
       this.current = null;
       this.next = null;
@@ -164,7 +179,7 @@
       else if (this.next && id === this.next.id) stream = this.next;
       else if (this.current && streamBefore(id, this.current.id)) return false; // an old stream's last records
       else {
-        stream = { id, decoder: null, pcm: new Float32Array(0), closed: false, failed: false };
+        stream = { id, decoder: null, pcm: new Float32Array(0), received: 0, closed: false, failed: false };
         try {
           stream.decoder = this.openDecoder(tag, data, pcm => this.deliver(stream, pcm));
         } catch (error) {
@@ -175,6 +190,7 @@
         else {
           if (this.next) this.closeStream(this.next);
           this.next = stream;
+          this.nextTry = this.need;
         }
       }
       if (stream.failed || stream.closed) return false;
@@ -194,8 +210,11 @@
         if (stream === this.current && !this.next) this.current = null;
         return;
       }
-      if (pcm.length) stream.pcm = concat(stream.pcm, pcm);
-      if (this.next && (this.current.failed || this.next.pcm.length / 2 >= this.need)) this.switchStreams();
+      if (pcm.length) {
+        stream.pcm = concat(stream.pcm, pcm);
+        stream.received += pcm.length / 2;
+      }
+      if (this.next && (this.current.failed || this.next.pcm.length / 2 >= this.nextTry)) this.switchStreams();
       this.flush();
     }
 
@@ -213,7 +232,7 @@
 
     play(samples) {
       if (!samples.length) return;
-      const keep = this.match * 2;
+      const keep = (this.match + this.slack) * 2;
       const played = concat(this.played, samples);
       this.played = played.length > keep ? played.slice(played.length - keep) : played;
       this.output(samples);
@@ -223,11 +242,21 @@
       const old = this.current, fresh = this.next;
       const playedFrames = this.played.length / 2;
       const held = old.failed ? new Float32Array(0) : old.pcm;
-      const start = alignStreams(concat(this.played, held), fresh.pcm, this.match);
-      let continueAt = start + playedFrames;
+      const start = alignStreams(concat(this.played, held), fresh.pcm, this.match, this.slack);
       const fade = Math.min(this.fade, held.length / 2);
       const freshFrames = fresh.pcm.length / 2;
-      if (start < 0 || continueAt < 0 || continueAt + fade > freshFrames) {
+      const matched = typeof start === 'number' && start + playedFrames >= 0 && start + playedFrames + fade <= freshFrames;
+      let continueAt = matched ? start + playedFrames : 0;
+      const oldFlowing = this.nextTry === this.need || old.received > this.oldReceived;
+      if (!matched && start !== SILENT && !old.failed && freshFrames < GIVE_UP && oldFlowing) {
+        // Not lined up yet (the new stream may still be warming up, or be
+        // behind): keep playing the old stream and try again with more of
+        // the new one.
+        this.nextTry = freshFrames + RETRY;
+        this.oldReceived = old.received;
+        return;
+      }
+      if (!matched) {
         // No usable match (for example silence): cut at the end of the held
         // sound, which is inaudible in silence.
         continueAt = Math.max(0, Math.min(freshFrames - fade, playedFrames));
@@ -295,7 +324,7 @@
   }
 
   const api = {
-    OUTPUT_RATE, TAG_AAC, TAG_FLAC_CONFIG, TAG_FLAC, HOLD, MATCH, NEED, FADE,
+    OUTPUT_RATE, TAG_AAC, TAG_FLAC_CONFIG, TAG_FLAC, HOLD, MATCH, SLACK, NEED, FADE, NO_MATCH, SILENT,
     parseAudioRecord, streamBefore, resampleToOutput, alignStreams, crossfade,
     AudioReceiver, flacStreamInfo, aacSpecificConfig, probeAudioCodecs
   };

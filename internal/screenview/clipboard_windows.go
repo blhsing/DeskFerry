@@ -4,6 +4,7 @@ package screenview
 
 import (
 	"context"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -22,6 +23,9 @@ type WindowsClipboard struct {
 
 	mu   *sync.Mutex
 	last *string
+	// user reads and writes through the signed-in user's clipboard process
+	// when this process runs as LocalSystem (see clipboard_user_windows.go).
+	user *sessionUserClipboard
 }
 
 // NewWindowsClipboard returns the clipboard with received files under root.
@@ -38,6 +42,23 @@ func NewWindowsClipboard(root string) *WindowsClipboard {
 	return &WindowsClipboard{Root: root, mu: &sync.Mutex{}, last: new(string)}
 }
 
+// NewSessionClipboard is NewWindowsClipboard for the screen helper: running
+// as LocalSystem, it uses the clipboard as the session's signed-in user.
+func NewSessionClipboard(root string) *WindowsClipboard {
+	c := NewWindowsClipboard(root)
+	if runningAsLocalSystem() {
+		c.user = &sessionUserClipboard{}
+	}
+	return c
+}
+
+func (c *WindowsClipboard) userClient() *userClipboardClient {
+	if c.user == nil {
+		return nil
+	}
+	return c.user.get()
+}
+
 // WorkClipboardRoot holds files a viewer copied to this Work PC.
 func WorkClipboardRoot() string {
 	base := os.Getenv("ProgramData")
@@ -51,7 +72,27 @@ func (c *WindowsClipboard) Watch(ctx context.Context) (<-chan struct{}, error) {
 	return winclip.Watch(ctx)
 }
 
-func (c *WindowsClipboard) Read() (*clipdata.Data, error) { return winclip.Read() }
+func (c *WindowsClipboard) Read() (*clipdata.Data, error) {
+	if client := c.userClient(); client != nil {
+		data, err := client.read()
+		if err == nil {
+			return data, nil
+		}
+		log.Printf("clipboard sync: reading as the user failed, reading as LocalSystem: %v", err)
+	}
+	return winclip.Read()
+}
+
+func (c *WindowsClipboard) write(data *clipdata.Data, filesDir string) error {
+	if client := c.userClient(); client != nil {
+		err := client.write(data, filesDir)
+		if err == nil || client.alive() {
+			return err
+		}
+		log.Printf("clipboard sync: writing as the user failed, writing as LocalSystem: %v", err)
+	}
+	return winclip.Write(data, filesDir)
+}
 
 func (c *WindowsClipboard) Sequence() uint32 { return winclip.Sequence() }
 
@@ -61,7 +102,7 @@ func (c *WindowsClipboard) FilesDir() (string, error) {
 }
 
 func (c *WindowsClipboard) Write(data *clipdata.Data) error {
-	if err := winclip.Write(data, data.FilesDir); err != nil {
+	if err := c.write(data, data.FilesDir); err != nil {
 		if data.FilesDir != "" {
 			_ = os.RemoveAll(data.FilesDir)
 		}
