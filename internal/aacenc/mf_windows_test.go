@@ -134,17 +134,17 @@ func TestDecodeAllConfigurations(t *testing.T) {
 						}
 					}
 					dec := decodeMF(t, frames, rate, channels)
-					// Some Windows builds' decoders drop the first (priming)
-					// frame; the stream is then one frame shorter and has no
-					// delay, which is equally right.
+					// Some Windows builds' decoders (Windows Server on the
+					// release runner) hold back the last frame, so the stream
+					// comes out one frame shorter; the delay is the same.
 					got, want := len(dec)/channels, len(frames)*1024
 					dropped := want - got
 					if dropped != 0 && dropped != 1024 {
 						t.Fatalf("decoded %d samples per channel, want %d (or one frame fewer)", got, want)
 					}
 					delay := findDelay(sig.data, dec, channels, 4096)
-					if delay != 1024-dropped {
-						t.Errorf("decoded delay %d, want %d", delay, 1024-dropped)
+					if delay != 1024 {
+						t.Errorf("decoded delay %d, want 1024", delay)
 					}
 					q := measure(sig, dec, 1024)
 					t.Logf("SNR %.1f dB, segSNR %.1f dB, NMR %.1f dB, %.1f%% bands audible", q.snr, q.segSNR, q.nmr, 100*q.audible)
