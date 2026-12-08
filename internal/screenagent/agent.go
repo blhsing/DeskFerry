@@ -144,6 +144,11 @@ func (a *Agent) session(ctx context.Context) (*screenview.LiveClient, error) {
 	case outcome := <-result:
 		if outcome.err != nil {
 			cancel()
+			var agentErr *Error
+			if errors.As(outcome.err, &agentErr) {
+				// The connector already explained the failure with a code.
+				return nil, outcome.err
+			}
 			return nil, fail("work_offline", "could not open the Work PC's screen: %v", outcome.err)
 		}
 		client = outcome.client

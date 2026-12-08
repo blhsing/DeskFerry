@@ -3,7 +3,9 @@
 This document specifies the live screen session that runs inside the relay's
 `screen` service. The relays only pair and pipe the bytes; everything below is
 end-to-end between a Home client (viewer or agent) and the Work agent's screen
-helper. The Go implementation is `internal/screenview` (`live_*.go`).
+helper. The Go implementation is `internal/screenview` (`live_*.go`). A
+program on the Work PC itself can run the same session over a local pipe
+instead of a relay; see *Local transport*.
 
 The session's byte stream is carried like RDP's: Home clients ask the relay
 for a resumable session with heartbeats (`X-DeskFerry-Resumable`,
@@ -249,6 +251,41 @@ second it tries one step less compression and keeps it if the rate stays at
 calm seconds it returns to full quality. Once the screen is still, it re-sends
 every lossy region losslessly at full resolution and marks the frame
 `lossless`. `status.compression` names the current level, and `status.perf` summarizes recent frame timings on the Work side.
+
+## Local transport (this PC's own screen)
+
+A program on the Work PC itself, such as `DeskFerry.exe -agent-mcp -local`,
+can open a live session without a relay through the Work service's named pipe
+`\\.\pipe\DeskFerry-screen` (`internal/localscreen`). The session is the same
+end-to-end protocol as above; only the byte stream differs:
+
+1. The client opens the pipe with identification-level impersonation and
+   refuses it unless it is served from Windows session 0, where services run,
+   so a program in a user's session cannot pose as the Work service.
+2. The Work service identifies the client (process, Windows session, user,
+   and whether its token is an elevated administrator). It writes one JSON
+   line before any live protocol bytes:
+   `{"deskferry_local_screen":1,"ok":true}`, or a refusal such as
+   `{"deskferry_local_screen":1,"ok":false,"code":"access_denied","error":"..."}`
+   followed by closing the pipe. Codes: `screen_view_off` (screen viewing is
+   off in Work Services), `access_denied`, `busy` (more than four local
+   sessions) and `unavailable` (the capture helper did not start).
+3. After `ok`, the client sends the screen request and the session runs
+   exactly as over a relay. The Work service launches the capture helper with
+   the same preamble as for a relay session (screen key from the room password,
+   `control_allowed` from **Allow remote control**), so the handshake below,
+   the secure-desktop handling and the sharing banner, which names AI agents,
+   behave the same.
+
+Access rules: the pipe's DACL denies network logons and lets only LocalSystem,
+Administrators and interactively signed-in users (console or Remote Desktop)
+open it, and the pipe rejects remote clients. The Work service then accepts a
+client only when it runs in the Windows session whose screen would be shared
+(the active console session, else the first other active session), or when it
+runs with an elevated administrator token. The client must still know the
+room-password-derived screen key: without it the handshake fails, as it does
+over a relay. The pipe works offline. If it cannot be created, the Work
+service logs that and the relay services are unaffected.
 
 ## macOS Home viewer socket
 

@@ -167,7 +167,7 @@ func (h *agentHost) argDestination(args screenagent.Args) (config, error) {
 func (h *agentHost) isLocal(name string) bool {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return h.opts.Local && h.opts.Destination == ""
+		return h.opts.Local
 	}
 	if !strings.EqualFold(name, localDestination) {
 		return false

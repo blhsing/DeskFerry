@@ -253,13 +253,57 @@ The viewer also plays the Work PC's sound (**Sound: on/off**; off stops it being
 
 #### AI agents
 
-DeskFerry can serve a destination's screen to an AI agent, with tools that follow the computer-use vocabulary (`screenshot`, `zoom`, `left_click`, `double_click`, `left_click_drag`, `scroll`, `type`, `key`, `hold_key`, `wait`) plus `ui_tree` and `ui_find` (the Windows UI Automation tree with element names, values and click coordinates), `screen_status`, `clipboard_get`, `clipboard_set`, `wait_for_settle` and `ctrl_alt_del`. Every action waits for the screen to settle and reports which regions changed; coordinates are the pixels of the returned screenshots, which are scaled to fit 1920x1080 by default (`-agent-max-width`, `-agent-max-height`). Agent input pauses while a person uses the Work PC's mouse or keyboard (`-agent-yield=false` turns that off), and the Work PC's banner shows that an AI agent is connected. `-agent-min-fps` works like the viewer's Min fps (default 30; 0 for lossless only). Register DeskFerry as a stdio MCP server, for example in Claude Code:
+`DeskFerry.exe -agent-mcp` serves DeskFerry to an AI agent as a stdio MCP server: an agent can use every feature of the Windows app through it, from destinations and relay status to RDP, WinRM, Work PC files, TCP forwards, this PC's Work services and the live screen of any destination. Register it, for example in Claude Code:
 
 ```powershell
+claude mcp add deskferry -- "C:\Program Files\DeskFerry\DeskFerry.exe" -agent-mcp
 claude mcp add deskferry-work -- "C:\Program Files\DeskFerry\DeskFerry.exe" -agent-mcp -destination Work
+claude mcp add deskferry-local -- "C:\Program Files\DeskFerry\DeskFerry.exe" -agent-mcp -local
 ```
 
-Use `-agent-json` instead for a JSON-lines interface: each input line is an action such as `{"id":1,"action":"left_click","coordinate":[640,360]}` and each output line is `{"id":1,"ok":true,"text":"...","image_png":"<base64>"}`. The macOS binary accepts the same options. The destination needs a saved room password, and the Work PC needs **Allow remote control** for actions other than reading.
+Most tools take an optional `destination` argument (a saved destination name), so one server can drive several Work PCs. Without it they use the `-destination` flag's destination, else the destination selected in DeskFerry. `-agent-json` serves the same tools as JSON lines for scripts: each input line names a tool as `action` with its arguments, such as `{"id":1,"action":"left_click","coordinate":[640,360],"destination":"Work"}`, and each output line is `{"id":1,"ok":true,"text":"...","image_png":"<base64>","data":{...}}`, or `{"id":1,"ok":false,"error":"...","code":"..."}`.
+
+Destinations and settings:
+
+| Tool | Purpose | Notes |
+| --- | --- | --- |
+| `list_destinations` | Saved destinations: room, relays, proxy, whether a room password and Windows login are saved, SMB alias, saved TCP forwards, selection | Read-only; never returns passwords |
+| `select_destination` | Make a destination the selected one (default for tools and the window) | The Work service on this PC follows its proxy; moving the SMB component shows a UAC prompt |
+| `add_destination` | Save a new destination (name, room, relay bases, proxy, room password, Windows user, SMB alias, TCP forwards) | The room password is stored only as a derived proof |
+| `update_destination` | Change any of those fields, or rename | Changing the room clears the saved room password unless a new one is given |
+| `remove_destination` | Delete a destination | Destructive; needs `confirm=true` |
+| `get_proxy`, `set_proxy` | Read or set a destination's relay proxy (`env`, `direct`, `http(s)://host:port`) | |
+| `save_windows_login` | Save the Work PC's Windows login for RDP, WinRM, files and SMB | Qualifies bare local usernames over WinRM; an empty password sets up passwordless RDP (turns off NLA on the Work PC) and needs `confirm=true` |
+| `forget_windows_login` | Delete a destination's saved Windows login | Destructive; needs `confirm=true` |
+
+Work PCs:
+
+| Tool | Purpose | Notes |
+| --- | --- | --- |
+| `relay_status` | Whether the destination's Work agent is connected to any of its relays, Home presence, active streams, each relay's reachability | Read-only |
+| `rdp_start`, `rdp_stop` | Open (and close) a loopback RDP listener and open Remote Desktop to it; returns the address | Uses the destination's port (normally 3390), else a free port from 3392 to 3399 |
+| `tcp_forward_open`, `tcp_forward_close` | Open loopback listeners to forward ports configured on the Work PC (one port, or all saved forwards); returns the local addresses | Needs a saved room password |
+| `local_listeners` | The RDP and TCP forward listeners this server has open | Listeners close when the server exits |
+| `winrm_run` | Run PowerShell on the Work PC; returns output and exit code | Uses the saved Windows login (or `user`/`password`); the session is reused |
+| `work_file_list`, `work_file_read`, `work_file_write` | List folders, read files (text or base64, by offset, up to 4 MiB a call) and write or append files (up to 256 KiB a call) on the Work PC through WinRM | Writing is destructive |
+
+This PC:
+
+| Tool | Purpose | Notes |
+| --- | --- | --- |
+| `work_service_status` | This PC's Work service: state, room, relays, whether a room password is stored, WinRM and SMB targets, screen view and control, remote microphone, TCP forward targets | Read-only |
+| `work_service_configure` | Install Work services or change those settings, like the Work Services window | Shows a UAC prompt and waits for it; restarts the service; needs `confirm=true` |
+| `work_service_control` | Start, stop, restart or uninstall the Work service | UAC prompt; stop, restart and uninstall need `confirm=true` |
+| `home_network_status` | The optional SMB network component: state, served destination, `\\alias\` path | Read-only |
+| `home_network_use_destination` | Point the SMB component at a destination | UAC prompt; returns without waiting |
+| `home_network_configure` | Turn the virtual network adapter and SMB bridge on or off by rerunning component setup | UAC prompt, waits; needs `confirm=true` |
+| `rdp_decoding_status`, `set_rdp_decoding_mode` | Read or set the machine's Remote Desktop graphics decoding policy, with DeskFerry's recommendation | Setting shows a UAC prompt and waits |
+
+Screens: `screenshot`, `zoom`, `left_click`, `right_click`, `middle_click`, `double_click`, `triple_click`, `mouse_move`, `left_mouse_down`, `left_mouse_up`, `left_click_drag`, `scroll`, `type`, `key`, `hold_key`, `wait`, `wait_for_settle`, `cursor_position`, `screen_status`, `ui_tree` and `ui_find` (the Windows UI Automation tree with element names, values and click coordinates), `clipboard_get` and `clipboard_set` (both take control first), `ctrl_alt_del`, and `screen_close`, which ends the session so the Work PC's banner goes away. They follow the computer-use vocabulary: every action waits for the screen to settle and reports which regions changed, and coordinates are the pixels of the returned screenshots, which are scaled to fit 1920x1080 by default (`-agent-max-width`, `-agent-max-height`). Agent input pauses while a person uses the Work PC's mouse or keyboard (`-agent-yield=false` turns that off), and the Work PC's banner shows that an AI agent is connected. `-agent-min-fps` works like the viewer's Min fps (default 30; 0 for lossless only). The destination needs a saved room password, and the Work PC needs **Allow remote control** for actions other than reading. An agent only views and controls the screen; it neither hears the Work PC's sound nor speaks through its microphone.
+
+**Local mode.** `-local`, or `"destination":"local"` on a screen tool, drives this PC's own screen without a relay: the agent connects to this PC's Work service over a local named pipe, so it works offline and needs no relay round trip. The Work service runs the session with the same capture helper, secure-desktop handling and AI-agent banner as relay sessions and honours **Allow authenticated live screen viewing** and **Allow remote control** the same way. Only a program running in the Windows session whose screen is shared (console or Remote Desktop), or an elevated administrator, may connect; network logons and other users' sessions are refused. The session still needs this PC's room password: save it in a destination for this PC's Work room (the "This PC" destination DeskFerry adds), because the live protocol key is derived from it exactly as for a relay session. A saved destination literally named `local` hides this name; `-local` still works then. See [docs/screen-live-protocol.md](docs/screen-live-protocol.md#local-transport-this-pcs-own-screen).
+
+Changes made through these tools are saved to DeskFerry's settings file; a DeskFerry window that is already open keeps its own copy until it restarts, and saving in that window overwrites them. The macOS binary accepts `-agent-mcp` and `-agent-json` with the screen tools only.
 
 ### 5. Run macOS Home Agent
 
