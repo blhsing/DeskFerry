@@ -126,6 +126,7 @@ func (v *screenViewer) startDisplays(client *screenview.LiveClient) {
 	}
 	displays, shared := client.Displays()
 	v.onUI(func() { v.showDisplays(displays, shared) })
+	v.onUI(v.restoreLayout)
 	if wanted := loadViewerDisplay(v.cfg.SelectedDestination); !strings.EqualFold(wanted, shared) {
 		v.sendDisplay(client, wanted)
 	}

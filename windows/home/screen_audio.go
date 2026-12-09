@@ -150,6 +150,7 @@ func (v *screenViewer) toggleSound() {
 	v.audio.soundOff = !v.audio.soundOff
 	off := v.audio.soundOff
 	v.audio.mu.Unlock()
+	v.saveToggle(func(t *viewerToggles) { t.Sound = boolOf(!off) })
 	if off {
 		v.closeAudioOutput()
 	}
@@ -183,8 +184,15 @@ func (v *screenViewer) micOn() bool {
 func (v *screenViewer) toggleMic() {
 	if v.micOn() {
 		v.stopMic(true)
+		v.saveToggle(func(t *viewerToggles) { t.Microphone = boolOf(false) })
 		return
 	}
+	v.startMic(true)
+}
+
+// startMic sends this PC's microphone while in control; save remembers the
+// choice when the person turned it on.
+func (v *screenViewer) startMic(save bool) {
 	client := v.liveClient()
 	if client == nil || !v.controlling.Load() || !client.HasCapability(screenview.CapabilityMic) {
 		return
@@ -196,6 +204,9 @@ func (v *screenViewer) toggleMic() {
 		if err != nil {
 			v.setStatus("Could not send your microphone: " + err.Error())
 			return
+		}
+		if save {
+			v.saveToggle(func(t *viewerToggles) { t.Microphone = boolOf(true) })
 		}
 		micCtx, micCancel := context.WithCancel(context.Background())
 		v.audio.mu.Lock()

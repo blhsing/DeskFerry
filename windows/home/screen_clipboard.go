@@ -50,7 +50,7 @@ func (v *screenViewer) autoCopyOn() bool {
 	v.clip.mu.Lock()
 	defer v.clip.mu.Unlock()
 	if !v.clip.loaded {
-		v.clip.off = loadViewerSettings().AutoCopyOff
+		v.clip.off = !*loadViewerToggles(v.cfg.SelectedDestination).ClipboardSync
 		v.clip.loaded = true
 	}
 	return !v.clip.off
@@ -62,7 +62,7 @@ func (v *screenViewer) toggleAutoCopy() {
 	v.clip.mu.Lock()
 	v.clip.off = !on
 	v.clip.mu.Unlock()
-	if err := saveViewerAutoCopy(on); err != nil {
+	if err := saveViewerToggle(v.cfg.SelectedDestination, func(t *viewerToggles) { t.ClipboardSync = boolOf(on) }); err != nil {
 		v.owner.appendLog("Could not save the auto-copy setting: %v.", err)
 	}
 	if client := v.liveClient(); client != nil && client.HasCapability(screenview.CapabilityClipboardSync) {

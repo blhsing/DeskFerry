@@ -120,7 +120,10 @@ func (c *monitorViewCanvas) WndProc(hwnd win.HWND, msg uint32, wParam, lParam ui
 			win.SetFocus(hwnd)
 		case win.WM_KEYDOWN:
 			if wParam == vkEscape && v.mapped {
-				v.onUI(v.exitFullscreen)
+				v.onUI(func() {
+					v.exitFullscreen()
+					v.saveLayoutToggles()
+				})
 				return 0
 			}
 		}
@@ -258,6 +261,7 @@ func (v *screenViewer) viewClosedByUser(view *monitorView) {
 	case v.split:
 		v.setSplit(false)
 	}
+	v.saveLayoutToggles()
 }
 
 // shareAllForViews makes the session share every monitor while windows
@@ -292,7 +296,10 @@ func (v *screenViewer) workDisplays() []screenview.Display {
 	return displays
 }
 
-func (v *screenViewer) toggleSplit() { v.setSplit(!v.split) }
+func (v *screenViewer) toggleSplit() {
+	v.setSplit(!v.split)
+	v.saveLayoutToggles()
+}
 
 // setSplit shows each Work PC monitor in a window of its own (the main
 // window keeps the first), or goes back to one window.
@@ -435,9 +442,10 @@ func (v *screenViewer) assignments() ([]screenview.Display, []screenview.Display
 func (v *screenViewer) toggleFullscreen() {
 	if v.mapped {
 		v.exitFullscreen()
-		return
+	} else {
+		v.enterFullscreen()
 	}
-	v.enterFullscreen()
+	v.saveLayoutToggles()
 }
 
 // enterFullscreen shows the Work PC's monitors full screen on this PC's

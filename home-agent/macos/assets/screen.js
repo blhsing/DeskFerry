@@ -553,6 +553,62 @@ function initViewer() {
     render();
   }
 
+  // ------------------------------------------------------------ toggles
+
+  // Toggles are remembered per destination in this browser: sound, clipboard
+  // sync, control, the privacy screen and the microphone. Only your own clicks
+  // change them; the Work PC ending control or the privacy screen leaves the
+  // choice as it was. Full screen is not put back: browsers allow it only
+  // from a click or key press.
+  const TOGGLES_PREFIX = 'deskferry.screen.toggles.';
+  let togglesFor = null, restoredSession = false;
+
+  function togglesKey() { return TOGGLES_PREFIX + String((state && state.destination) || ''); }
+
+  function loadToggles() {
+    try { return JSON.parse(localStorage.getItem(togglesKey()) || '{}') || {}; } catch (error) { return {}; }
+  }
+
+  function saveToggle(name, on) {
+    if (!state || !state.destination) return;
+    const toggles = loadToggles();
+    toggles[name] = on;
+    try { localStorage.setItem(togglesKey(), JSON.stringify(toggles)); } catch (error) { /* storage is unavailable */ }
+  }
+
+  // restoreToggles puts back this destination's sound and clipboard sync
+  // when the destination becomes known, and control, the privacy screen and
+  // the microphone when each session goes live.
+  function restoreToggles(previous) {
+    if (!state || !state.destination) return;
+    const toggles = loadToggles();
+    if (togglesFor !== state.destination) {
+      togglesFor = state.destination;
+      if (typeof toggles.sound === 'boolean' && toggles.sound !== soundWant && soundSupported) applySound(toggles.sound);
+      if (typeof toggles.clipboard_sync === 'boolean' && toggles.clipboard_sync !== clipSync) {
+        clipSync = toggles.clipboard_sync;
+        send({ type: 'clipboard_sync', enable: clipSync });
+      }
+    }
+    const phase = state.phase;
+    if (phase !== 'live') { restoredSession = false; return; }
+    if (!previous || previous.phase !== 'live') restoredSession = false;
+    if (restoredSession) {
+      // The microphone needs control, which the Work PC confirms later.
+      if (toggles.microphone === true && !mic.want && state.control_active === true && isControlling() && !micBlockReason()) startMic();
+      return;
+    }
+    restoredSession = true;
+    if (state.control_allowed !== true) {
+      if (toggles.control === true || toggles.privacy === true || toggles.microphone === true) {
+        notice('Remote control is turned off on the Work PC, so your saved control, privacy screen and microphone choices wait until it is allowed.', 'info');
+      }
+      return;
+    }
+    if (toggles.control === true && !control.want) setControl(true);
+    if (toggles.privacy === true && state.privacy_available === true && state.privacy !== true) send({ type: 'privacy', enable: true });
+  }
+
   function phaseNow() {
     if (!socketUp) return 'offline';
     const phase = (state && state.phase) || 'idle';
@@ -605,12 +661,14 @@ function initViewer() {
       else if (next.mic_active === true) mic.confirmed = true;
       else if (mic.confirmed) stopMic(false, 'The Work PC ended your microphone.');
     }
+    restoreToggles(previous);
     render();
   }
 
   function onError(message) {
     const raw = String(message.error || '');
     if (message.for === 'privacy') {
+      saveToggle('privacy', !!(state && state.privacy === true));
       notice('Could not change the privacy screen: ' + friendlyError(raw), 'danger');
       render();
       return;
@@ -1099,8 +1157,14 @@ function initViewer() {
 
   function setSound(on) {
     if (on && !soundSupported) { notice('This browser cannot play the Work PC’s sound.', 'warning'); return; }
-    soundWant = on;
     try { localStorage.setItem(SOUND_SETTING, on ? '1' : '0'); } catch (error) { /* storage is unavailable */ }
+    saveToggle('sound', on);
+    applySound(on);
+  }
+
+  // applySound turns the sound on or off without remembering the choice.
+  function applySound(on) {
+    soundWant = on;
     if (on) { soundHintShown = false; const context = ensureAudioContext(); if (context && context.state === 'suspended') context.resume().catch(() => {}); }
     else closeAudioDecoder();
     send({ type: 'sound', enable: on });
@@ -1204,6 +1268,14 @@ function initViewer() {
   function toggleMic() {
     if (mic.want) stopMic(true, '');
     else startMic();
+    saveToggle('microphone', mic.want);
+  }
+
+  // chooseControl is your own Take control or Release control; it is
+  // remembered for this destination.
+  function chooseControl(on) {
+    setControl(on);
+    saveToggle('control', control.want);
   }
 
   // -------------------------------------------------------------- cursor
@@ -1564,7 +1636,7 @@ function initViewer() {
   document.addEventListener('keydown', event => {
     if (isControlToggle(event)) {
       event.preventDefault(); event.stopPropagation();
-      if (!event.repeat) setControl(!control.want);
+      if (!event.repeat) chooseControl(!control.want);
       return;
     }
     if (isControlling()) {
@@ -1616,6 +1688,7 @@ function initViewer() {
   function setClipSync(on) {
     clipSync = on;
     try { localStorage.setItem(CLIP_SYNC_SETTING, on ? '1' : '0'); } catch (error) { /* storage is unavailable */ }
+    saveToggle('clipboard_sync', on);
     send({ type: 'clipboard_sync', enable: on });
     if (!on) showClipStatus('', '');
     notice(on ? 'Clipboard sync is on: copies go both ways while you control the Work PC.' : 'Clipboard sync is off.', 'info');
@@ -1827,7 +1900,7 @@ function initViewer() {
     if (phase === 'connecting' || phase === 'live' || phase === 'legacy') stopLive();
     else { startLive(); render(); }
   });
-  $('controlBtn').addEventListener('click', () => setControl(!control.want));
+  $('controlBtn').addEventListener('click', () => chooseControl(!control.want));
   $('sasBtn').addEventListener('click', () => { if (send({ type: 'sas' })) notice('Ctrl+Alt+Del sent to the Work PC.', 'success'); });
   $('clipSyncBtn').addEventListener('click', () => {
     const reason = clipSyncBlockReason();
@@ -1841,7 +1914,9 @@ function initViewer() {
   $('micBtn').addEventListener('click', toggleMic);
   $('privacyBtn').addEventListener('click', () => {
     if ($('privacyBtn').getAttribute('aria-disabled') === 'true') { notice($('privacyBtn').title, 'warning'); return; }
-    if (!send({ type: 'privacy', enable: !(state && state.privacy === true) })) notice('Not connected to DeskFerry Home.', 'warning');
+    const enable = !(state && state.privacy === true);
+    if (!send({ type: 'privacy', enable })) notice('Not connected to DeskFerry Home.', 'warning');
+    else saveToggle('privacy', enable);
   });
   $('zoomIn').addEventListener('click', () => stepZoom(1));
   $('zoomOut').addEventListener('click', () => stepZoom(-1));
@@ -1891,7 +1966,7 @@ function initViewer() {
     keyDown: event => forwardKeyDown(event),
     keyUp: event => forwardKeyUp(event),
     releaseAll: () => { if (isControlling()) releaseAll(); },
-    toggleControl: () => setControl(!control.want),
+    toggleControl: () => chooseControl(!control.want),
     sendSAS: () => $('sasBtn').click(),
     toggleClipboardSync: () => $('clipSyncBtn').click(),
     toggleSound: () => $('soundBtn').click(),

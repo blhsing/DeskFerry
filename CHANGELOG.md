@@ -1,5 +1,9 @@
 # Release Notes
 
+## 0.23.2 - 2026-12-10
+
+- Remember the Screen Viewer's toggles per destination. The Windows, macOS and Android viewers keep Sound, Sync clipboard, Take control, Microphone, Privacy screen and Full screen as you last set them (Windows also Split monitors and the zoom) and put them back when you next open the viewer: sound and clipboard sync at once, then control, the privacy screen and the microphone when the session is live. Only your own clicks change them; the Work PC ending control or the privacy screen leaves them as they were, and a choice the Work PC does not allow is skipped. Sync clipboard was one setting for every destination; that choice is each destination's starting value. The macOS viewer cannot put back Full screen, which browsers allow only after a click or key press.
+
 ## 0.23.1 - 2026-12-09
 
 - Fix the screen frame rate staying low over slow connections. When acknowledgements took a while to come back, the first second after a step to stronger compression still counted frames encoded at the lighter level, so every step looked useless, was undone and was then held off for longer and longer; the picture could stay at a few frames per second. The Work PC now judges a step to stronger compression from its second second, as it already did for video, and the rate climbs as it does on a fast connection.

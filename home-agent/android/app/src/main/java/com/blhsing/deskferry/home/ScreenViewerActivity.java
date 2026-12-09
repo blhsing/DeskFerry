@@ -300,11 +300,14 @@ public class ScreenViewerActivity extends Activity {
         fillPaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC));
         decoders = Executors.newFixedThreadPool(Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors())));
         deviceName = deviceName();
-        clipboardSyncOn = HomePrefs.loadClipboardSync(this);
+        // Sync clipboard falls back to the setting earlier versions kept for every destination.
+        clipboardSyncOn = HomePrefs.loadViewerToggle(this, destinationName(), TOGGLE_CLIPBOARD_SYNC, HomePrefs.loadClipboardSync(this));
+        soundOn = HomePrefs.loadViewerToggle(this, destinationName(), TOGGLE_SOUND, true);
         clipboardSyncWanted = clipboardSyncOn;
         clipboardSender = Executors.newSingleThreadExecutor();
         deleteStaleClipboardCopies();
         buildUi();
+        if (HomePrefs.loadViewerToggle(this, destinationName(), TOGGLE_FULLSCREEN, false)) setFullscreen(true);
         try {
             relayUrls = RelayUrls.normalizeRelayUrls(getIntent().getStringExtra(EXTRA_RELAY_URLS), false);
             proxy = ProxySettings.normalize(getIntent().getStringExtra(EXTRA_PROXY));
@@ -663,9 +666,13 @@ public class ScreenViewerActivity extends Activity {
      * viewer still sees and hears everything.
      */
     private void togglePrivacy() {
+        setPrivacy(!privacyOn, true);
+    }
+
+    /** Main thread: asks for the privacy screen on or off; save remembers your own choice. */
+    private void setPrivacy(boolean enable, boolean save) {
         Session from = session;
         if (from == null || !from.live || !privacyCapable || privacyPending) return;
-        boolean enable = !privacyOn;
         privacyPending = true;
         updateControls();
         try {
@@ -676,6 +683,7 @@ public class ScreenViewerActivity extends Activity {
                     showStatus("Could not change the privacy screen: " + error, Ui.Tone.NEUTRAL, "Privacy screen");
                 } else {
                     privacyOn = result.optBoolean("privacy", enable);
+                    if (save) saveToggle(TOGGLE_PRIVACY, privacyOn);
                 }
                 updateControls();
             });
@@ -1639,6 +1647,7 @@ public class ScreenViewerActivity extends Activity {
                 sendAudioCommand(false);
             }
         }
+        restoreSessionToggles();
         startStats();
         mainHandler.removeCallbacks(pingTask);
         mainHandler.postDelayed(pingTask, PING_INTERVAL_MS);
@@ -1910,12 +1919,61 @@ public class ScreenViewerActivity extends Activity {
         updateModifierKeys();
     }
 
+    // ---- Remembered toggles -------------------------------------------------------------
+
+    static final String TOGGLE_SOUND = "sound";
+    static final String TOGGLE_CLIPBOARD_SYNC = "clipboard_sync";
+    static final String TOGGLE_CONTROL = "control";
+    static final String TOGGLE_MICROPHONE = "microphone";
+    static final String TOGGLE_PRIVACY = "privacy";
+    static final String TOGGLE_FULLSCREEN = "fullscreen";
+
+    /** Remembers one of your own toggle choices for this destination. */
+    private void saveToggle(String name, boolean on) {
+        HomePrefs.saveViewerToggle(this, destinationName(), name, on);
+    }
+
+    private boolean savedToggle(String name) {
+        return HomePrefs.loadViewerToggle(this, destinationName(), name, false);
+    }
+
+    /**
+     * Main thread: a session went live; puts back control and the privacy screen as you left
+     * them. The microphone follows once control is confirmed. A choice the Work PC does not
+     * allow is skipped and stays remembered.
+     */
+    private void restoreSessionToggles() {
+        boolean control = savedToggle(TOGGLE_CONTROL), privacy = savedToggle(TOGGLE_PRIVACY), mic = savedToggle(TOGGLE_MICROPHONE);
+        if (!control && !privacy && !mic) return;
+        if (!controlAllowed) {
+            showStatus("Remote control is turned off on the Work PC, so your saved control, privacy screen and microphone choices wait until it is allowed.",
+                    Ui.Tone.NEUTRAL, "Remembered settings");
+            return;
+        }
+        if (privacy && privacyCapable && !privacyOn) setPrivacy(true, false);
+        if (control && !controlActive) setControl(true, false);
+    }
+
+    /** Main thread: control was just taken; turns the microphone back on if you left it on. */
+    private void restoreMic() {
+        if (!savedToggle(TOGGLE_MICROPHONE) || micActive || micPending || !micCapable) return;
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return;
+        startMic();
+    }
+
     private void toggleControl() {
         if (phase != Phase.LIVE || !controlAllowed) {
             Toast.makeText(this, "Control is unavailable: " + controlUnavailableReason() + ".", Toast.LENGTH_LONG).show();
             return;
         }
-        boolean enable = !controlActive;
+        setControl(!controlActive, true);
+    }
+
+    /**
+     * Main thread: takes or returns control; save remembers your own choice. Taking control
+     * this way also puts back the remembered microphone.
+     */
+    private void setControl(boolean enable, boolean save) {
         if (!enable) {
             releaseAllInput();
             // The Work PC ends the microphone together with control.
@@ -1931,6 +1989,8 @@ public class ScreenViewerActivity extends Activity {
                         setKeyboardMode(false);
                         stopMic(false);
                     }
+                    if (save) saveToggle(TOGGLE_CONTROL, controlActive);
+                    if (controlActive && !wasActive) restoreMic();
                     Toast.makeText(this, controlActive
                             ? "You are in control. Tap to click, long-press to right-click, two fingers to scroll."
                             : "Control returned to the Work PC.", Toast.LENGTH_SHORT).show();
@@ -1954,6 +2014,7 @@ public class ScreenViewerActivity extends Activity {
             return;
         }
         soundOn = !soundOn;
+        saveToggle(TOGGLE_SOUND, soundOn);
         Session value = session;
         if (value != null) {
             if (soundOn && !videoSuspended) value.startAudio(); else value.stopAudio();
@@ -1985,8 +2046,10 @@ public class ScreenViewerActivity extends Activity {
     private void toggleMic() {
         if (micActive || micPending) {
             stopMic(true);
+            saveToggle(TOGGLE_MICROPHONE, false);
             return;
         }
+        if (phase == Phase.LIVE && controlActive && micCapable) saveToggle(TOGGLE_MICROPHONE, true);
         if (phase != Phase.LIVE || !controlActive || !micCapable) {
             Toast.makeText(this, "The microphone is unavailable: " + micUnavailableReason() + ".", Toast.LENGTH_LONG).show();
             return;
@@ -2376,6 +2439,7 @@ public class ScreenViewerActivity extends Activity {
         clipboardSyncOn = enable;
         clipboardSyncWanted = enable;
         HomePrefs.saveClipboardSync(this, enable);
+        saveToggle(TOGGLE_CLIPBOARD_SYNC, enable);
         if (enable) {
             // Only copies made from now on are sent.
             noteClipboardBaseline();
@@ -3403,7 +3467,12 @@ public class ScreenViewerActivity extends Activity {
     // ---- Misc ---------------------------------------------------------------------------
 
     private void toggleFullscreen() {
-        fullscreen = !fullscreen;
+        setFullscreen(!fullscreen);
+        saveToggle(TOGGLE_FULLSCREEN, fullscreen);
+    }
+
+    private void setFullscreen(boolean on) {
+        fullscreen = on;
         getWindow().getDecorView().setSystemUiVisibility(fullscreen
                 ? View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
                 : View.SYSTEM_UI_FLAG_VISIBLE);

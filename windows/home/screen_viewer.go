@@ -51,11 +51,13 @@ type screenViewer struct {
 	privacyButton *uikit.IconButton
 	privacyShown  atomic.Bool
 	fullButton    *uikit.IconButton
-	audio         viewerAudio
-	clip          viewerClipboard
-	zoomBox       *walk.ComboBox
-	minFPSBox     *walk.ComboBox
-	qualityBox    *walk.ComboBox
+	// toggles keeps the saved toggles' restore state (screen_toggles.go).
+	toggles    viewerToggleState
+	audio      viewerAudio
+	clip       viewerClipboard
+	zoomBox    *walk.ComboBox
+	minFPSBox  *walk.ComboBox
+	qualityBox *walk.ComboBox
 	// displayBox shares every monitor of the Work PC or one; displayIDs
 	// are its items' display IDs and displayKey the list they came from.
 	displayBox *walk.ComboBox
@@ -442,6 +444,7 @@ func (v *screenViewer) createWindow(title string) error {
 	enableScreenZoomGesture(v.viewport.Handle())
 	v.minFPS = loadViewerMinFPS(v.cfg.SelectedDestination)
 	v.showMinFPS()
+	v.restoreWindowToggles()
 	v.updateControlButtons()
 	go v.inputSender()
 	v.mw.Closing().Attach(func(_ *bool, _ walk.CloseReason) {
@@ -651,6 +654,7 @@ func (v *screenViewer) runSession(ctx context.Context, reconnecting bool) (bool,
 	go v.sendSoundQuality(client)
 	go v.startDisplays(client)
 	go v.applyAutoCopySetting(client)
+	go v.restoreSessionToggles(client)
 	// Tag the windows with the Work PC's name for this session.
 	host := client.Hello().Host
 	v.onUI(func() { v.tagViewerWindows(host) })
@@ -927,6 +931,8 @@ func (v *screenViewer) stop() {
 
 func (v *screenViewer) toggleControl() {
 	v.setControlling(!v.controlling.Load())
+	on := v.controlling.Load()
+	v.saveToggle(func(t *viewerToggles) { t.Control = boolOf(on) })
 }
 
 // setControlling turns control on or off on the Work PC and locally.
@@ -1215,7 +1221,10 @@ func screenKeyboardHook(code int, wParam, lParam uintptr) uintptr {
 	}
 	if info.VKCode == 'C' && !up && hookModifiers.ctrl && hookModifiers.alt && hookModifiers.shift {
 		v.queueInput(screenview.InputEvent{T: "release_all"})
-		go v.setControlling(false)
+		go func() {
+			v.setControlling(false)
+			v.saveToggle(func(t *viewerToggles) { t.Control = boolOf(false) })
+		}()
 		return 1
 	}
 	v.queueInput(screenview.InputEvent{
@@ -1453,6 +1462,7 @@ func (v *screenViewer) setZoom(value float64, updateControl bool) {
 	v.mu.Lock()
 	v.zoom = value
 	v.mu.Unlock()
+	v.saveZoomSoon(value)
 	if updateControl && v.zoomBox != nil {
 		label := "Auto Fit"
 		if value > 0 {

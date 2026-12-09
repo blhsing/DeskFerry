@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"deskferry/internal/screenview"
 )
@@ -27,7 +28,73 @@ type viewerSettings struct {
 	// MonitorMap is, per destination, what each of this PC's monitors shows
 	// in full screen.
 	MonitorMap map[string][]fullscreenAssignment `json:"monitor_map,omitempty"`
+	// Toggles are the viewer's on/off choices per destination.
+	Toggles map[string]viewerToggles `json:"toggles,omitempty"`
 }
+
+// viewerToggles are the toggles a person last chose for a destination;
+// missing means the default. Only their own clicks change them: the Work PC
+// ending control or the privacy screen leaves the choice as it was.
+type viewerToggles struct {
+	Sound         *bool `json:"sound,omitempty"`
+	ClipboardSync *bool `json:"clipboard_sync,omitempty"`
+	Control       *bool `json:"control,omitempty"`
+	Microphone    *bool `json:"microphone,omitempty"`
+	Privacy       *bool `json:"privacy,omitempty"`
+	Fullscreen    *bool `json:"fullscreen,omitempty"`
+	Split         *bool `json:"split,omitempty"`
+	// Zoom is the zoom factor; 0 is Auto Fit.
+	Zoom *float64 `json:"zoom,omitempty"`
+}
+
+// on reports a toggle's choice, or fallback when none was saved.
+func (t viewerToggles) on(value *bool, fallback bool) bool {
+	if value == nil {
+		return fallback
+	}
+	return *value
+}
+
+// loadViewerToggles returns the destination's toggles. Sync clipboard falls
+// back to the setting earlier versions kept for every destination.
+func loadViewerToggles(destination string) viewerToggles {
+	settings := loadViewerSettings()
+	toggles := settings.Toggles[strings.ToLower(destination)]
+	if toggles.ClipboardSync == nil {
+		on := !settings.AutoCopyOff
+		toggles.ClipboardSync = &on
+	}
+	return toggles
+}
+
+// saveViewerToggle changes one of the destination's toggles.
+func saveViewerToggle(destination string, change func(*viewerToggles)) error {
+	if strings.TrimSpace(destination) == "" {
+		return errors.New("no destination is selected")
+	}
+	path, err := viewerSettingsPath()
+	if err != nil {
+		return err
+	}
+	viewerSettingsMu.Lock()
+	defer viewerSettingsMu.Unlock()
+	settings := loadViewerSettings()
+	if settings.Toggles == nil {
+		settings.Toggles = map[string]viewerToggles{}
+	}
+	key := strings.ToLower(destination)
+	toggles := settings.Toggles[key]
+	change(&toggles)
+	settings.Toggles[key] = toggles
+	return writeViewerSettings(path, settings)
+}
+
+// viewerSettingsMu keeps toggles saved from several goroutines from
+// overwriting each other.
+var viewerSettingsMu sync.Mutex
+
+// boolOf returns a pointer to value, for viewerToggles.
+func boolOf(value bool) *bool { return &value }
 
 func loadViewerMonitorMap(destination string) []fullscreenAssignment {
 	return loadViewerSettings().MonitorMap[strings.ToLower(destination)]
@@ -138,17 +205,6 @@ func saveViewerMinFPS(destination string, value int) error {
 		settings.MinFPS = map[string]int{}
 	}
 	settings.MinFPS[strings.ToLower(destination)] = value
-	return writeViewerSettings(path, settings)
-}
-
-// saveViewerAutoCopy remembers whether auto-copy is on, for every destination.
-func saveViewerAutoCopy(on bool) error {
-	path, err := viewerSettingsPath()
-	if err != nil {
-		return err
-	}
-	settings := loadViewerSettings()
-	settings.AutoCopyOff = !on
 	return writeViewerSettings(path, settings)
 }
 

@@ -61,6 +61,23 @@ final class HomePrefs {
         return "audio_quality:" + (destination == null ? "" : destination.trim().toLowerCase(java.util.Locale.ROOT));
     }
 
+    /**
+     * A screen viewer toggle for a destination ("sound", "clipboard_sync", "control",
+     * "microphone", "privacy", "fullscreen"), as the person last chose it; fallback when
+     * they never did.
+     */
+    static boolean loadViewerToggle(Context context, String destination, String name, boolean fallback) {
+        return prefs(context).getBoolean(viewerToggleKey(destination, name), fallback);
+    }
+
+    static void saveViewerToggle(Context context, String destination, String name, boolean on) {
+        prefs(context).edit().putBoolean(viewerToggleKey(destination, name), on).apply();
+    }
+
+    static String viewerToggleKey(String destination, String name) {
+        return "viewer_toggle:" + name + ":" + (destination == null ? "" : destination.trim().toLowerCase(java.util.Locale.ROOT));
+    }
+
     static boolean loadClipboardSync(Context context) {
         return prefs(context).getBoolean(PREF_CLIPBOARD_SYNC, true);
     }

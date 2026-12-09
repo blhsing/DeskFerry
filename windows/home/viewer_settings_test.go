@@ -61,3 +61,52 @@ func TestScreenReconnectDelayGrowsToThirtySeconds(t *testing.T) {
 		}
 	}
 }
+
+func TestViewerTogglesPersistPerDestination(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	// Sync clipboard falls back to the setting kept for every destination.
+	path, err := viewerSettingsPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeViewerSettings(path, viewerSettings{AutoCopyOff: true}); err != nil {
+		t.Fatal(err)
+	}
+	if toggles := loadViewerToggles("Home"); *toggles.ClipboardSync || toggles.on(toggles.Sound, true) != true || toggles.on(toggles.Control, false) {
+		t.Fatalf("defaults = %+v, want sync off from the old setting, sound on and control off", toggles)
+	}
+	zoom := 1.5
+	steps := []func(*viewerToggles){
+		func(t *viewerToggles) { t.Sound = boolOf(false) },
+		func(t *viewerToggles) { t.ClipboardSync = boolOf(true) },
+		func(t *viewerToggles) { t.Control = boolOf(true) },
+		func(t *viewerToggles) { t.Microphone = boolOf(true) },
+		func(t *viewerToggles) { t.Privacy = boolOf(true) },
+		func(t *viewerToggles) { t.Fullscreen = boolOf(true); t.Split = boolOf(false) },
+		func(t *viewerToggles) { t.Zoom = &zoom },
+	}
+	for _, step := range steps {
+		if err := saveViewerToggle("Home", step); err != nil {
+			t.Fatal(err)
+		}
+	}
+	home := loadViewerToggles("home")
+	if home.on(home.Sound, true) || !*home.ClipboardSync || !home.on(home.Control, false) || !home.on(home.Microphone, false) ||
+		!home.on(home.Privacy, false) || !home.on(home.Fullscreen, false) || home.on(home.Split, true) || home.Zoom == nil || *home.Zoom != 1.5 {
+		t.Fatalf("Home toggles = %+v, want every saved choice back", home)
+	}
+	other := loadViewerToggles("This PC")
+	if other.Control != nil || other.Sound != nil || other.Zoom != nil || *other.ClipboardSync {
+		t.Fatalf("another destination got %+v, want its own defaults", other)
+	}
+	// Other viewer settings survive saving toggles.
+	if err := saveViewerMinFPS("Home", 7); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveViewerToggle("Home", func(t *viewerToggles) { t.Control = boolOf(false) }); err != nil {
+		t.Fatal(err)
+	}
+	if loadViewerMinFPS("Home") != 7 {
+		t.Fatal("saving a toggle lost Min fps")
+	}
+}

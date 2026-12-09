@@ -22,6 +22,9 @@ func (v *screenViewer) togglePrivacy() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		on, err := client.SetPrivacy(ctx, enable)
 		cancel()
+		if err == nil {
+			v.saveToggle(func(t *viewerToggles) { t.Privacy = boolOf(on) })
+		}
 		switch {
 		case err != nil:
 			v.setStatus("Could not change the privacy screen: " + err.Error())
