@@ -659,6 +659,7 @@ func (v *screenViewer) showMonitorDialog() {
 type floatingBar struct {
 	mw                                                   *walk.MainWindow
 	live, control, cad, clipSync, sound, mic, fullscreen *uikit.IconButton
+	privacy                                              *uikit.IconButton
 	monitors                                             *uikit.IconButton
 	// dragging moves the bar: where the pointer and the bar were when the
 	// grip was pressed.
@@ -752,6 +753,7 @@ func (v *screenViewer) openBar(owner *monitorView) {
 			uikit.ToolbarDivider{},
 			tool(&bar.sound, uikit.IconSpeaker, "Sound", "", v.toggleSound),
 			tool(&bar.mic, uikit.IconMicrophoneOff, "Microphone", "", v.toggleMic),
+			tool(&bar.privacy, uikit.IconPrivacyOff, "Privacy screen", "", v.togglePrivacy),
 			uikit.ToolbarDivider{},
 			tool(&bar.monitors, uikit.IconMonitors, "Monitors", toolbarTip("Monitors", "Choose what each of this PC's monitors shows in full screen.", ""), v.showMonitorDialog),
 			tool(nil, uikit.IconCamera, "Save PNG", toolbarTip("Save PNG", "Save the current screen as a PNG image.", ""), v.savePNG),
@@ -775,7 +777,7 @@ func (v *screenViewer) openBar(owner *monitorView) {
 		dpi = 96
 	}
 	scale := func(value int) int { return value * dpi / 96 }
-	buttons := 10
+	buttons := 11
 	width := scale(20 + buttons*(uikit.ButtonHeight+uikit.Space4) + 3*(1+uikit.Space4) + uikit.Space4 + uikit.Space8 + 8)
 	height := scale(uikit.ButtonHeight + 2*uikit.Space4 + 2)
 	monitor := owner.mw.BoundsPixels()

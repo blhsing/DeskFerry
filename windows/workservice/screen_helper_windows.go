@@ -458,9 +458,15 @@ func (c *helperConn) Close() error {
 	if c.process != 0 {
 		if event, _ := windows.WaitForSingleObject(c.process, 0); event == uint32(windows.WAIT_TIMEOUT) {
 			_ = windows.TerminateProcess(c.process, 0)
+			_, _ = windows.WaitForSingleObject(c.process, 2000)
 		}
 		_ = windows.CloseHandle(c.process)
 		c.process = 0
+		// A helper that ended with its privacy screen on (a crash, or being
+		// stopped) leaves the speakers muted: unmute what it muted.
+		if err := screenview.RestorePrivacyAudio(); err != nil {
+			log.Printf("privacy screen: could not restore the speakers: %v", err)
+		}
 	}
 	return nil
 }

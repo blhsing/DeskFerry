@@ -28,6 +28,8 @@
   <symbol id="i-info" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M8 7.4v3.4M8 5.2h.01"/></g></symbol>
   <symbol id="i-sound" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.2h2.2L8 3.5v9L4.7 9.8H2.5z"/><path d="M10.5 5.8a3 3 0 0 1 0 4.4M12.3 4a5.5 5.5 0 0 1 0 8"/></g></symbol>
   <symbol id="i-sound-off" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.2h2.2L8 3.5v9L4.7 9.8H2.5z"/><path d="M10.5 6l3.5 4M14 6l-3.5 4"/></g></symbol>
+  <symbol id="i-privacy-off" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="2.6" width="12.4" height="8.2" rx="1.6"/><path d="M8 10.8v2.4M5.2 13.2h5.6"/></g></symbol>
+  <symbol id="i-privacy" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="2.6" width="12.4" height="8.2" rx="1.6"/><path d="M8 10.8v2.4M5.2 13.2h5.6M2.5 1.8l11 12"/></g></symbol>
   <symbol id="i-mic" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5.8" y="1.8" width="4.4" height="7.6" rx="2.2"/><path d="M3.6 7.6a4.4 4.4 0 0 0 8.8 0M8 12v2.2"/></g></symbol>
 </svg>
 
@@ -74,6 +76,10 @@
     <div class="seg" id="audioTools" role="group" aria-label="Audio">
       <button type="button" id="soundBtn" aria-pressed="true" aria-label="Sound" title="Play the Work PC's sound on this Mac"><svg class="ico" aria-hidden="true"><use id="soundIcon" href="#i-sound"/></svg><span class="lbl opt">Sound</span></button>
       <button type="button" id="micBtn" aria-pressed="false" aria-disabled="true" aria-label="Microphone" title="Take control to send your microphone"><span class="mic-dot" aria-hidden="true"></span><svg class="ico" aria-hidden="true"><use href="#i-mic"/></svg><span class="lbl opt">Mic</span></button>
+    </div>
+
+    <div class="seg" id="privacyTools" role="group" aria-label="Privacy">
+      <button type="button" id="privacyBtn" aria-pressed="false" aria-disabled="true" aria-label="Privacy screen" title="Make the Work PC's monitors look black and mute its speakers for people near it"><svg class="ico" aria-hidden="true"><use id="privacyIcon" href="#i-privacy-off"/></svg><span class="lbl opt">Privacy</span></button>
     </div>
 
     <span class="spacer"></span>

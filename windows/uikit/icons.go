@@ -15,6 +15,7 @@ var (
 	speakerBody  = path(true, 3.25, 8, 6.25, 8, 10, 4.75, 10, 15.25, 6.25, 12, 3.25, 12)
 	speakerWaves = shapes(arc(10.5, 10, 2.75, -55, 55), arc(10.5, 10, 5.75, -50, 50))
 	microphone   = shapes(outline(7.75, 2.75, 4.5, 8.5, 2.25), arc(10, 9.25, 5, 0, 180), stroke(10, 14.25, 10, 17.25))
+	monitor      = shapes(outline(2.75, 3.75, 14.5, 9.5, 2), stroke(10, 13.25, 10, 15.75), stroke(6.75, 15.75, 13.25, 15.75))
 	clipboard    = shapes(outline(4.25, 4.25, 11.5, 12.75, 2), hole(7, 2, 6, 4.5, 1.75), outline(7.75, 2.75, 4.5, 3, 1.25))
 	swapArrows   = shapes(
 		stroke(6.75, 9, 13.25, 9), path(false, 11.5, 7.25, 13.25, 9, 11.5, 10.75),
@@ -47,6 +48,11 @@ var (
 	IconMicrophone = newIcon("microphone", microphone)
 	// IconMicrophoneOff is the microphone struck through.
 	IconMicrophoneOff = newIcon("microphone-off", microphone, offSlash)
+	// IconPrivacyOff is a monitor: the Work PC's screen shows as usual.
+	IconPrivacyOff = newIcon("privacy-off", monitor)
+	// IconPrivacy is the monitor struck through: the privacy screen hides
+	// the Work PC's monitors and sound from people near it.
+	IconPrivacy = newIcon("privacy", monitor, offSlash)
 	// IconFullScreen is four corners pointing outwards.
 	IconFullScreen = newIcon("full-screen",
 		path(false, 3.75, 7.5, 3.75, 3.75, 7.5, 3.75),
@@ -87,6 +93,6 @@ func Icons() []Icon {
 	return []Icon{
 		IconPlay, IconStop, IconPointer, IconKeyboard, IconClipboardSync, IconClipboardSyncOff,
 		IconSpeaker, IconSpeakerOff, IconMicrophone, IconMicrophoneOff, IconFullScreen, IconFullScreenExit, IconCamera,
-		IconSplit, IconMonitors,
+		IconSplit, IconMonitors, IconPrivacyOff, IconPrivacy,
 	}
 }

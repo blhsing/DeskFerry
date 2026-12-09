@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -185,3 +186,47 @@ func (b *cappedBuffer) Write(data []byte) (int, error) {
 	}
 	return len(data), nil
 }
+
+// SetPrivacy turns the privacy screen on or off: black, capture-excluded
+// windows over every monitor and muted speakers, which keep their sound in
+// this session's loopback capture.
+func (h *liveHost) SetPrivacy(on bool) error {
+	h.privacyMu.Lock()
+	defer h.privacyMu.Unlock()
+	pid := windows.GetCurrentProcessId()
+	if !on {
+		if h.privacyStop != nil {
+			close(h.privacyStop)
+			h.privacyStop = nil
+		}
+		h.privacy.Disable()
+		return unmuteSpeakersFor(pid)
+	}
+	if h.privacy.Active() {
+		return nil
+	}
+	if err := h.privacy.Enable(); err != nil {
+		return commandError("unsupported", "%v", err)
+	}
+	if err := muteSpeakersFor(pid); err != nil {
+		log.Printf("privacy screen: could not mute the speakers: %v", err)
+	}
+	stop := make(chan struct{})
+	h.privacyStop = stop
+	go func() {
+		// Follow a new default output, such as headphones plugged in.
+		ticker := time.NewTicker(3 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				_ = muteSpeakersFor(pid)
+			}
+		}
+	}()
+	return nil
+}
+
+func (h *liveHost) Privacy() bool { return h.privacy.Active() }

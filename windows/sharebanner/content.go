@@ -83,6 +83,10 @@ func describe(state screenview.SessionState) content {
 		result.title = who + " is viewing your screen"
 		result.caption = captionShared + " · View only"
 	}
+	if state.Privacy {
+		// The monitors here look black and the speakers are muted.
+		result.caption += " · Privacy screen: this PC's monitors show black and its sound is muted"
+	}
 	if state.Automation {
 		// A script driving this PC's applications through COM.
 		result.caption += " · Running app automation"

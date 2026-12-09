@@ -1,5 +1,9 @@
 # Release Notes
 
+## 0.23.0 - 2026-12-09
+
+- Add a privacy screen. A new **Privacy screen** toggle in the Windows Screen Viewer (toolbar and full-screen bar), the macOS viewer and the Android viewer makes the Work PC's monitors look black and mutes its speakers for people near it, while the viewer still sees the live screen, takes screenshots, controls it and hears its sound. The black windows are left out of screen capture by Windows (Windows 10 version 2004 or later), and muting the speakers leaves the captured sound untouched. The Work PC's sharing banner stays visible above the black and says the privacy screen is on; anyone there can still stop sharing. The privacy screen needs remote control to be allowed and ends with its session; speakers a crashed session left muted are unmuted by the Work service. The lock, sign-in and UAC screens are not covered. Protocol addition: capability and command `privacy`.
+
 ## 0.22.1 - 2026-12-09
 
 - Fix installing the remote microphone. Turning on Remote microphone in Work Services ran VB-Audio's `VBCABLE_Setup_x64.exe`, which on some PCs vanished at once ("VB-CABLE setup failed: WaitForSingleObject: The handle is invalid.") and installed nothing. DeskFerry now runs the same verified installer renamed `setup.exe`, which installs silently; removing it works the same way.

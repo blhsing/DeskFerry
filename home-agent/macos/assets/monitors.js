@@ -392,7 +392,7 @@
       makeDraggable(bar, doc.getElementById('floatGrip'), win);
       const place = () => { const start = barStart(win.innerWidth, bar.offsetWidth, 12); bar.style.left = start.x + 'px'; bar.style.top = start.y + 'px'; };
       win.requestAnimationFrame(place);
-      const act = { control: 'toggleControl', sas: 'sendSAS', clip: 'toggleClipboardSync', sound: 'toggleSound', mic: 'toggleMic', monitors: 'showMonitors', exit: 'exitMonitors' };
+      const act = { control: 'toggleControl', sas: 'sendSAS', clip: 'toggleClipboardSync', sound: 'toggleSound', mic: 'toggleMic', privacy: 'togglePrivacy', monitors: 'showMonitors', exit: 'exitMonitors' };
       for (const [name, method] of Object.entries(act)) {
         const button = bar.querySelector('[data-act="' + name + '"]');
         if (button) button.addEventListener('click', () => { const api = viewer(); if (api) api[method](); });

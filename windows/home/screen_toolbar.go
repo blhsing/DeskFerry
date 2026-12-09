@@ -23,6 +23,8 @@ type toolbarState struct {
 	canSyncClip    bool // the Work PC has the clipboard_sync capability
 	canSound       bool // the Work PC has the audio capability
 	canMic         bool // the Work PC has the mic capability
+	canPrivacy     bool // the Work PC has the privacy capability
+	privacy        bool // its privacy screen is on
 	clipboardSync  bool
 	sound          bool
 	mic            bool
@@ -42,13 +44,14 @@ type toolbarButton struct {
 
 // toolbarButtons is the look of every state-dependent toolbar button.
 type toolbarButtons struct {
-	live, control, cad, clipboardSync, sound, mic, fullscreen, split toolbarButton
+	live, control, cad, clipboardSync, sound, mic, privacy, fullscreen, split toolbarButton
 }
 
 const (
 	clipboardSyncDetail = "While you have control, the clipboard is copied in both directions: what you copy here goes to the Work PC, and what is copied there comes here (text, images, files, Excel cells)."
 	soundDetail         = "Play the Work PC's sound on this PC."
 	micDetail           = "While you have control, send this PC's microphone as the Work PC's microphone (needs VB-CABLE on the Work PC)."
+	privacyDetail       = "Make the Work PC's monitors look black and mute its speakers for people near it, while you still see and hear everything. Its sharing banner stays visible, and it ends with the session."
 )
 
 // toolbarTip composes a tooltip: the button's name and state, what it does,
@@ -165,6 +168,21 @@ func (s toolbarState) buttons() toolbarButtons {
 		view.mic.icon = uikit.IconMicrophone
 	}
 
+	reason = s.liveUnavailable()
+	if reason == "" && !s.controlAllowed {
+		reason = "remote control is turned off in the Work PC's DeskFerry Work Services settings."
+	}
+	if reason == "" && !s.canPrivacy {
+		reason = "the Work PC's DeskFerry has no privacy screen (it needs a current DeskFerry on Windows 10 2004 or later)."
+	}
+	view.privacy = toolbarButton{
+		icon: uikit.IconPrivacyOff, name: "Privacy screen", enabled: reason == "", checked: s.privacy,
+		tip: toolbarTip("Privacy screen: "+onOff(s.privacy), privacyDetail, reason),
+	}
+	if s.privacy {
+		view.privacy.icon = uikit.IconPrivacy
+	}
+
 	view.fullscreen = toolbarButton{icon: uikit.IconFullScreen, name: "Full screen", enabled: true,
 		tip: toolbarTip("Full screen", "Show the Work PC full screen on this PC's monitors, as chosen in Monitors. Esc or the floating bar ends it.", "")}
 	if s.fullscreen {
@@ -203,6 +221,8 @@ func (v *screenViewer) toolbarState() toolbarState {
 		state.canSyncClip = client.HasCapability(screenview.CapabilityClipboardSync)
 		state.canSound = client.HasCapability(screenview.CapabilityAudio)
 		state.canMic = client.HasCapability(screenview.CapabilityMic)
+		state.canPrivacy = client.HasCapability(screenview.CapabilityPrivacy)
+		state.privacy = client.Status().Privacy
 	}
 	return state
 }
@@ -225,6 +245,7 @@ func (v *screenViewer) showToolbar(view toolbarButtons) {
 		{v.clipSync, view.clipboardSync},
 		{v.soundButton, view.sound},
 		{v.micButton, view.mic},
+		{v.privacyButton, view.privacy},
 		{v.fullButton, view.fullscreen},
 		{v.splitButton, view.split},
 	} {
@@ -244,7 +265,7 @@ func (v *screenViewer) showToolbar(view toolbarButtons) {
 			look   toolbarButton
 		}{
 			{bar.live, view.live}, {bar.control, view.control}, {bar.cad, view.cad}, {bar.clipSync, view.clipboardSync},
-			{bar.sound, view.sound}, {bar.mic, view.mic}, {bar.fullscreen, view.fullscreen},
+			{bar.sound, view.sound}, {bar.mic, view.mic}, {bar.privacy, view.privacy}, {bar.fullscreen, view.fullscreen},
 		} {
 			if item.button == nil {
 				continue

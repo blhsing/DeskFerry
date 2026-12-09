@@ -174,6 +174,24 @@ main monitor comes first, then left to right. Status messages carry the same
 two fields and change when monitors are added, removed or chosen. Every
 session starts with `"all"`; viewers send `display` for a remembered choice.
 
+### Privacy screen
+
+A Work PC whose hello lists `privacy` can hide itself from people near it while
+a session works on it. With `privacy` on, the capture helper covers every
+monitor with a black, click-through window that Windows leaves out of screen
+capture (`SetWindowDisplayAffinity` with `WDA_EXCLUDEFROMCAPTURE`, Windows 10
+version 2004 or later; older Windows answer `unsupported`), so the session's
+frames still show the desktop underneath, and it mutes the default output,
+which leaves loopback capture, and so the session's sound, untouched; a new
+default output is muted too. The sharing banner stays above the black windows
+and adds "Privacy screen" to its text. The privacy screen ends with its
+session. Speaker muting is shared by every session through
+`%ProgramData%\DeskFerry\privacy-audio.json` under the named mutex
+`Global\DeskFerryPrivacyAudio`: the last session to let go unmutes the outputs
+DeskFerry muted, and the Work service (when a helper exits) and each new
+helper unmute what a crashed helper left muted. The lock, sign-in and UAC
+screens run on their own desktop and are not covered.
+
 ### Viewing loops
 
 The hello also carries the Work PC's computer name, `"host":"M50-BEN_HSING"`
@@ -210,6 +228,7 @@ gets exactly one `reply` message.
 | `ui_invoke`, `ui_set_value`, `ui_toggle`, `ui_select`, `ui_expand`, `ui_focus` | `element` `{"ref"\|"automation_id","name","role","window"}`; `value` for `ui_set_value`; `state` (`on`/`off`, or `collapse`) | `{"element":{node}}` after the action; needs control and `ui_actions`. Errors: `not_found`, `unsupported` (the element lacks the pattern) |
 | `ui_text` | `element`, `max_nodes` (characters, default and at most 200000) | `{"element":{node},"text":"...","truncated":bool}`: a document's whole text (TextPattern), else its value or name. Needs `ui_actions` |
 | `app_automation` | `script` (Windows PowerShell 5.1), `timeout_ms` (default 60000, at most 600000) | `{"output","errors","exit_code","duration_ms","timed_out","truncated"}`; output and errors are capped at 1 MB each. Needs control and `app_automation` |
+| `privacy` | `enable` (bool) | `{"privacy":bool}`: the privacy screen (below) on or off; status `privacy` follows it. Needs the `privacy` capability, which a Work PC lists only when it allows remote control |
 | `sas` | | sends Ctrl+Alt+Del (secure attention sequence) |
 | `display` | `display` (a monitor `id`, or `all`) | `{"display":"..."}`, the area now shared; an unknown id shares every monitor. Needs the `displays` capability |
 | `caret` | | `{"rect":[x,y,w,h],"source":"win32"\|"uia"\|"focus"}` or `{"rect":null}`: the text cursor in framebuffer pixels, from the foreground program's caret, else UI Automation, else the focused control. Needs the `caret` capability |

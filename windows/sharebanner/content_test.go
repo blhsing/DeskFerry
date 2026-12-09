@@ -178,6 +178,13 @@ func TestDescribeSaysWhenTheMicrophoneIsRemote(t *testing.T) {
 	}
 }
 
+func TestDescribeShowsPrivacyScreen(t *testing.T) {
+	got := describe(screenview.SessionState{ClientKind: "viewer", Live: true, ControlActive: true, Privacy: true})
+	if !strings.Contains(got.caption, "Privacy screen") {
+		t.Fatalf("caption %q does not say the privacy screen is on", got.caption)
+	}
+}
+
 func TestDescribeShowsAppAutomation(t *testing.T) {
 	got := describe(screenview.SessionState{ClientKind: "agent", ClientName: "m50", Live: true, ControlActive: true, Automation: true})
 	if !strings.Contains(got.caption, "Running app automation") {

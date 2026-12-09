@@ -18,7 +18,17 @@ const (
 	// CapabilityAppAutomation: app_automation runs a PowerShell script in the
 	// shown user's session, which can drive applications through COM.
 	CapabilityAppAutomation = "app_automation"
+	// CapabilityPrivacy: privacy turns the privacy screen on or off.
+	CapabilityPrivacy = "privacy"
 )
+
+// PrivacyHost is implemented by hosts with a privacy screen: the Work PC's
+// monitors look black and its speakers are muted, while the session still
+// sees and hears everything.
+type PrivacyHost interface {
+	SetPrivacy(on bool) error
+	Privacy() bool
+}
 
 // ElementRef names one UI element: by ref (from a ui_tree or ui_find node),
 // or by automation id, name and role (any of them), in a window (a window id

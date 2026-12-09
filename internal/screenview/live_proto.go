@@ -167,6 +167,8 @@ type Status struct {
 	// Perf summarizes recent per-frame timings on the Work PC.
 	Perf    string `json:"perf,omitempty"`
 	Viewers int    `json:"viewers,omitempty"`
+	// Privacy says the privacy screen is on.
+	Privacy bool `json:"privacy,omitempty"`
 	// Displays and Display: the Work PC's monitors and the one shared, as
 	// in Hello; they change when monitors are added, removed or chosen.
 	Displays []Display `json:"displays,omitempty"`

@@ -172,6 +172,8 @@ public class ScreenViewerActivity extends Activity {
     private ImageButton clipboardButton;
     private ImageButton soundButton;
     private ImageButton micButton;
+    /** Turns the Work PC's privacy screen on and off. */
+    private ImageButton privacyButton;
     private android.widget.Button minFpsButton;
     private android.widget.Button soundQualityButton;
     /** Display: every monitor of the Work PC (the default) or one; hidden with one monitor. */
@@ -233,6 +235,10 @@ public class ScreenViewerActivity extends Activity {
     private boolean audioCapable;
     /** The Work PC has a virtual microphone. */
     private boolean micCapable;
+    /** The Work PC offers a privacy screen; it is on; a change is on its way. */
+    private boolean privacyCapable;
+    private boolean privacyOn;
+    private boolean privacyPending;
     /** The Work PC accepted the microphone and this device is capturing. */
     private boolean micActive;
     /** A mic request awaits the Work PC's reply. */
@@ -444,6 +450,9 @@ public class ScreenViewerActivity extends Activity {
         micButton = ui.iconButton(R.drawable.ic_df_mic_off, "Microphone", true);
         micButton.setOnClickListener(v -> toggleMic());
         controls.addView(micButton, ui.fixed(44, 44, 6));
+        privacyButton = ui.iconButton(R.drawable.ic_df_privacy_off, "Privacy screen", true);
+        privacyButton.setOnClickListener(v -> togglePrivacy());
+        controls.addView(privacyButton, ui.fixed(44, 44, 6));
         minFps = loadMinFps();
         minFpsButton = ui.quietButton(minFpsLabel(minFps), 0);
         minFpsButton.setContentDescription("Minimum frames per second");
@@ -633,6 +642,51 @@ public class ScreenViewerActivity extends Activity {
         styleIconToggle(micButton, micOn, canMic || micOn);
         String micLabel = micOn ? "Stop microphone" : "Send microphone";
         describeButton(micButton, canMic || micOn ? micLabel : micLabel + " (" + micUnavailableReason() + ")");
+        boolean canPrivacy = phase == Phase.LIVE && privacyCapable && controlAllowed && !privacyPending;
+        privacyButton.setImageResource(privacyOn ? R.drawable.ic_df_privacy : R.drawable.ic_df_privacy_off);
+        styleIconToggle(privacyButton, privacyOn, canPrivacy);
+        String privacyLabel = privacyOn ? "Turn the privacy screen off" : "Turn the privacy screen on: the Work PC's monitors look black and its speakers are muted";
+        describeButton(privacyButton, canPrivacy ? privacyLabel : privacyLabel + " (" + privacyUnavailableReason() + ")");
+    }
+
+    /** Why the privacy screen cannot be changed now. */
+    private String privacyUnavailableReason() {
+        if (phase != Phase.LIVE) return "start the live view first";
+        if (privacyPending) return "changing";
+        if (!controlAllowed) return "remote control is turned off on the Work PC";
+        return "the Work PC's DeskFerry has no privacy screen";
+    }
+
+    /**
+     * Main thread: turns the Work PC's privacy screen on or off. Its monitors
+     * look black and its speakers are muted for people near it, while this
+     * viewer still sees and hears everything.
+     */
+    private void togglePrivacy() {
+        Session from = session;
+        if (from == null || !from.live || !privacyCapable || privacyPending) return;
+        boolean enable = !privacyOn;
+        privacyPending = true;
+        updateControls();
+        try {
+            boolean sent = sendCommand(new JSONObject().put("cmd", "privacy").put("enable", enable), (ok, result, error) -> {
+                if (session != from) return;
+                privacyPending = false;
+                if (!ok) {
+                    showStatus("Could not change the privacy screen: " + error, Ui.Tone.NEUTRAL, "Privacy screen");
+                } else {
+                    privacyOn = result.optBoolean("privacy", enable);
+                }
+                updateControls();
+            });
+            if (!sent) {
+                privacyPending = false;
+                updateControls();
+            }
+        } catch (Exception ex) {
+            privacyPending = false;
+            updateControls();
+        }
     }
 
     /** An outlined icon toggle: tinted when on, dimmed when unavailable. */
@@ -887,6 +941,9 @@ public class ScreenViewerActivity extends Activity {
         audioCapable = false;
         audioTier = "";
         micCapable = false;
+        privacyCapable = false;
+        privacyOn = false;
+        privacyPending = false;
         stopClipboardLink();
         clipboardCapable = false;
         audioNotice = null;
@@ -1186,6 +1243,12 @@ public class ScreenViewerActivity extends Activity {
                         ? hello.optString("clipboard_token", "") : "";
                 boolean canDisplays = hasCapability(capabilities, "displays");
                 boolean canCaret = hasCapability(capabilities, "caret");
+                boolean canPrivacy = hasCapability(capabilities, "privacy");
+                mainHandler.post(() -> {
+                    privacyCapable = canPrivacy;
+                    privacyOn = false;
+                    privacyPending = false;
+                });
                 JSONArray helloDisplays = hello.optJSONArray("displays");
                 String helloDisplay = hello.optString("display", "all");
                 mainHandler.post(() -> onDisplaysStarted(canDisplays, canCaret, helloDisplays, helloDisplay));
@@ -1729,6 +1792,7 @@ public class ScreenViewerActivity extends Activity {
             desktop = message.optString("desktop", "");
             viewers = message.optInt("viewers", 0);
             audioTier = message.optString("audio_tier", audioTier);
+            if (!privacyPending) privacyOn = message.optBoolean("privacy", false);
             JSONArray statusDisplays = message.optJSONArray("displays");
             if (statusDisplays != null) showDisplays(statusDisplays, message.optString("display", sharedDisplay));
             updateControls();

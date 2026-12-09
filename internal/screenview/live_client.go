@@ -455,6 +455,21 @@ func (c *LiveClient) SetMic(ctx context.Context, enable bool) error {
 	return err
 }
 
+// SetPrivacy turns the Work PC's privacy screen on or off: its monitors
+// look black and its speakers are muted, while this session still sees and
+// hears everything. It needs the privacy capability.
+func (c *LiveClient) SetPrivacy(ctx context.Context, enable bool) (bool, error) {
+	raw, err := c.Call(ctx, Command{Cmd: "privacy", Enable: enable})
+	if err != nil {
+		return false, err
+	}
+	var reply struct {
+		Privacy bool `json:"privacy"`
+	}
+	_ = json.Unmarshal(raw, &reply)
+	return reply.Privacy, nil
+}
+
 // SendMic sends microphone audio: 16-bit little-endian mono PCM at MicRate.
 // It does not wait; audio queued behind a slow link is dropped by the Work
 // PC's jitter buffer rather than delayed.

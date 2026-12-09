@@ -278,6 +278,8 @@ func (s *macScreenSocket) pushState() {
 		state["desktop"], state["locked"], state["foreground_title"] = status.Desktop, status.Locked, status.ForegroundTitle
 		state["audio"] = !client.Legacy() && client.HasCapability(screenview.CapabilityAudio)
 		state["mic"] = !client.Legacy() && client.HasCapability(screenview.CapabilityMic)
+		state["privacy_available"] = !client.Legacy() && client.HasCapability(screenview.CapabilityPrivacy)
+		state["privacy"] = status.Privacy
 		state["audio_tier"] = status.AudioTier
 		state["clipboard_sync"] = !client.Legacy() && client.HasCapability(screenview.CapabilityClipboardSync)
 		state["clipboard_channel"] = !client.Legacy() && client.ClipboardAvailable()
@@ -384,6 +386,19 @@ func (s *macScreenSocket) handle(ctx context.Context, kind string, seq uint64, e
 		s.setSound(ctx, client, enable)
 	case "mic":
 		s.setMic(ctx, client, enable)
+	case "privacy":
+		if client == nil {
+			s.failFor("privacy", errors.New("the screen is not connected"))
+			return
+		}
+		go func() {
+			callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			if _, err := client.SetPrivacy(callCtx, enable); err != nil {
+				s.failFor("privacy", err)
+			}
+			s.pushState()
+		}()
 	case "clipboard_sync":
 		s.setClipboardSync(ctx, client, enable)
 	}

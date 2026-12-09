@@ -610,6 +610,11 @@ function initViewer() {
 
   function onError(message) {
     const raw = String(message.error || '');
+    if (message.for === 'privacy') {
+      notice('Could not change the privacy screen: ' + friendlyError(raw), 'danger');
+      render();
+      return;
+    }
     if (message.for === 'mic' || message.for === 'sound' || message.for === 'audio_quality') {
       // Audio errors leave control and the clipboard alone.
       if (message.for === 'mic') stopMic(false, '');
@@ -1760,6 +1765,17 @@ function initViewer() {
     micBtn.title = micReason || (mic.want && mic.confirmed ? 'The Work PC is hearing your microphone. Select to stop.'
       : mic.want ? 'Starting your microphone…' : 'Send your microphone to the Work PC');
 
+    // Privacy screen: the Work PC's monitors look black and its speakers are
+    // muted for people near it, while this viewer still sees and hears all.
+    const privacyBtn = $('privacyBtn'), privacyOn = phase === 'live' && info.privacy === true;
+    const privacyReason = phase !== 'live' ? 'Start the live view to use the privacy screen.'
+      : info.privacy_available !== true ? 'This Work PC has no privacy screen: it needs a current DeskFerry with remote control allowed, on Windows 10 2004 or later.' : '';
+    privacyBtn.setAttribute('aria-pressed', privacyOn ? 'true' : 'false');
+    privacyBtn.setAttribute('aria-disabled', privacyReason ? 'true' : 'false');
+    privacyBtn.title = privacyReason || (privacyOn ? 'Privacy screen is on: the Work PC\'s monitors look black and its speakers are muted. Select to turn it off.'
+      : 'Make the Work PC\'s monitors look black and mute its speakers for people near it; you still see and hear everything. Its sharing banner stays visible.');
+    $('privacyIcon').setAttribute('href', privacyOn ? '#i-privacy' : '#i-privacy-off');
+
     // Work desktop state.
     const desktop = String(info.desktop || ''), secure = desktop !== '' && desktop.toLowerCase() !== 'default';
     const showLock = (phase === 'live' || phase === 'legacy') && (info.locked === true || secure);
@@ -1823,6 +1839,10 @@ function initViewer() {
     setSound(!soundWant);
   });
   $('micBtn').addEventListener('click', toggleMic);
+  $('privacyBtn').addEventListener('click', () => {
+    if ($('privacyBtn').getAttribute('aria-disabled') === 'true') { notice($('privacyBtn').title, 'warning'); return; }
+    if (!send({ type: 'privacy', enable: !(state && state.privacy === true) })) notice('Not connected to DeskFerry Home.', 'warning');
+  });
   $('zoomIn').addEventListener('click', () => stepZoom(1));
   $('zoomOut').addEventListener('click', () => stepZoom(-1));
   $('fitBtn').addEventListener('click', () => setZoom(0));
@@ -1857,7 +1877,7 @@ function initViewer() {
     return button ? { pressed: button.getAttribute('aria-pressed') === 'true', enabled: !button.disabled && button.getAttribute('aria-disabled') !== 'true', title: button.title } : { pressed: false, enabled: false };
   }
   function look() {
-    return { control: buttonLook('controlBtn'), sas: buttonLook('sasBtn'), clip: buttonLook('clipSyncBtn'), sound: buttonLook('soundBtn'), mic: buttonLook('micBtn'), monitors: { enabled: true }, exit: { enabled: true } };
+    return { control: buttonLook('controlBtn'), sas: buttonLook('sasBtn'), clip: buttonLook('clipSyncBtn'), sound: buttonLook('soundBtn'), mic: buttonLook('micBtn'), privacy: buttonLook('privacyBtn'), monitors: { enabled: true }, exit: { enabled: true } };
   }
   const viewerApi = {
     canvas: () => canvas,
@@ -1876,6 +1896,7 @@ function initViewer() {
     toggleClipboardSync: () => $('clipSyncBtn').click(),
     toggleSound: () => $('soundBtn').click(),
     toggleMic: () => $('micBtn').click(),
+    togglePrivacy: () => $('privacyBtn').click(),
     showMonitors: () => { window.focus(); monitors.showDialog(); },
     exitMonitors: () => monitors.exitMapped(),
     viewClosed: id => monitors.viewClosed(id),

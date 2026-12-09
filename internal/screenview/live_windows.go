@@ -697,11 +697,20 @@ type liveHost struct {
 
 	lastHuman atomic.Int64
 	hookStop  func()
+
+	// privacy is the privacy screen; privacyStop ends its speaker watch.
+	privacyMu   sync.Mutex
+	privacy     privacyScreen
+	privacyStop chan struct{}
 }
 
 // NewLiveHost returns the Windows input and state backend. It starts the
 // low-level hooks that tell people's input apart from injected input.
 func NewLiveHost() LiveHost {
+	// Speakers a crashed session's privacy screen left muted.
+	if err := RestorePrivacyAudio(); err != nil {
+		log.Printf("privacy screen: could not restore the speakers: %v", err)
+	}
 	host := &liveHost{worker: newDesktopWorker(), heldKeys: make(map[uint16]bool), heldButtons: make(map[string]bool)}
 	host.hookStop = startHumanInputHooks(&host.lastHuman)
 	return host

@@ -70,8 +70,10 @@ type SessionState struct {
 	Clipboard string
 	// Automation says an app automation script is running.
 	Automation bool
-	Live       bool
-	Ended      bool
+	// Privacy says the privacy screen hides this PC's monitors and sound.
+	Privacy bool
+	Live    bool
+	Ended   bool
 }
 
 // LiveServerOptions configures one live session on the Work side.
@@ -269,6 +271,9 @@ func ServeLive(ctx context.Context, rw io.ReadWriter, request Request, opts Live
 	if _, ok := opts.Host.(AutomationHost); ok {
 		hello.Capabilities = append(hello.Capabilities, CapabilityAppAutomation)
 	}
+	if _, ok := opts.Host.(PrivacyHost); ok && opts.ControlAllowed {
+		hello.Capabilities = append(hello.Capabilities, CapabilityPrivacy)
+	}
 	if err := WriteFrame(rw, Frame{Type: FrameHello, Live: &hello}, nil); err != nil {
 		return err
 	}
@@ -305,6 +310,15 @@ func ServeLive(ctx context.Context, rw io.ReadWriter, request Request, opts Live
 	serverRef.Store(server)
 	server.notifyState(false)
 	defer server.notifyState(true)
+	if host, ok := opts.Host.(PrivacyHost); ok {
+		// The privacy screen never outlives its session.
+		defer func() {
+			if host.Privacy() {
+				_ = host.SetPrivacy(false)
+				logf("screen privacy=false (session ended) client=%s name=%q", request.Client, request.Name)
+			}
+		}()
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	readErr := make(chan error, 1)
@@ -358,6 +372,7 @@ func (s *liveServer) notifyState(ended bool) {
 		MicActive:     !ended && s.micActive(),
 		Clipboard:     s.clipboardActivity(ended),
 		Automation:    !ended && s.automating.Load() > 0,
+		Privacy:       !ended && s.privacyOn(),
 		Live:          true,
 		Ended:         ended,
 	})
@@ -521,6 +536,23 @@ func (s *liveServer) dispatch(ctx context.Context, command Command) {
 		go func() {
 			result, err := host.UIAction(uiElementActions[command.Cmd], command)
 			s.reply(command.ID, result, err)
+		}()
+	case "privacy":
+		host, ok := s.opts.Host.(PrivacyHost)
+		if !ok {
+			s.reply(command.ID, nil, commandError("unsupported", "this Work PC has no privacy screen"))
+			return
+		}
+		if !s.opts.ControlAllowed {
+			s.reply(command.ID, nil, commandError("control_not_allowed", "the privacy screen needs remote control, which is turned off in the Work PC's DeskFerry Work Services settings"))
+			return
+		}
+		go func() {
+			err := host.SetPrivacy(command.Enable)
+			s.logf("screen privacy=%t client=%s name=%q err=%v", command.Enable, s.request.Client, s.request.Name, err)
+			s.notifyState(false)
+			s.pushStatusSoon()
+			s.reply(command.ID, map[string]bool{"privacy": host.Privacy()}, err)
 		}()
 	case "app_automation":
 		host, ok := s.opts.Host.(AutomationHost)
@@ -1095,7 +1127,14 @@ func (s *liveServer) status(grid *tileGrid) Status {
 		Perf:            s.perf.String(s.rate.lastFPS),
 		Displays:        displays,
 		Display:         display,
+		Privacy:         s.privacyOn(),
 	}
+}
+
+// privacyOn reports whether this session's privacy screen is on.
+func (s *liveServer) privacyOn() bool {
+	host, ok := s.opts.Host.(PrivacyHost)
+	return ok && host.Privacy()
 }
 
 func (s *liveServer) sendCursor(tracker *cursorTracker) {

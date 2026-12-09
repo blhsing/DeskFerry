@@ -46,12 +46,16 @@ type screenViewer struct {
 	clipSync    *uikit.IconButton
 	soundButton *uikit.IconButton
 	micButton   *uikit.IconButton
-	fullButton  *uikit.IconButton
-	audio       viewerAudio
-	clip        viewerClipboard
-	zoomBox     *walk.ComboBox
-	minFPSBox   *walk.ComboBox
-	qualityBox  *walk.ComboBox
+	// privacyButton turns the Work PC's privacy screen on and off;
+	// privacyShown is the state the toolbar shows.
+	privacyButton *uikit.IconButton
+	privacyShown  atomic.Bool
+	fullButton    *uikit.IconButton
+	audio         viewerAudio
+	clip          viewerClipboard
+	zoomBox       *walk.ComboBox
+	minFPSBox     *walk.ComboBox
+	qualityBox    *walk.ComboBox
 	// displayBox shares every monitor of the Work PC or one; displayIDs
 	// are its items' display IDs and displayKey the list they came from.
 	displayBox *walk.ComboBox
@@ -318,6 +322,7 @@ func (v *screenViewer) createWindow(title string) error {
 					uikit.ToolbarDivider{},
 					tool(&v.soundButton, uikit.IconSpeaker, "Sound", "", v.toggleSound),
 					tool(&v.micButton, uikit.IconMicrophoneOff, "Microphone", "", v.toggleMic),
+					tool(&v.privacyButton, uikit.IconPrivacyOff, "Privacy screen", "", v.togglePrivacy),
 					// View.
 					uikit.ToolbarDivider{},
 					toolbarLabel("Zoom"),
@@ -687,6 +692,7 @@ func (v *screenViewer) runSession(ctx context.Context, reconnecting bool) (bool,
 		case now := <-ticker.C:
 			v.updateStats(client, now)
 			v.refreshDisplays(client)
+			v.followPrivacy(client)
 		}
 	}
 }
