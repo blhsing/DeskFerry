@@ -100,13 +100,8 @@ func Install(ctx context.Context, client *http.Client, logf func(string, ...any)
 		return false, err
 	}
 	output, microphone, _ := winaudio.DefaultEndpoints()
-	setup := filepath.Join(work, "VBCABLE_Setup_x64.exe")
-	runCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	defer cancel()
-	command := exec.CommandContext(runCtx, setup, "-i", "-h")
-	command.Dir = work
-	if out, err := command.CombinedOutput(); err != nil {
-		return false, fmt.Errorf("VB-CABLE setup failed: %v %s", err, strings.TrimSpace(string(out)))
+	if err := runSetup(ctx, work, "-i", "-h"); err != nil {
+		return false, fmt.Errorf("VB-CABLE setup failed: %w", err)
 	}
 	logf("VB-CABLE setup finished")
 	// Windows may have made the new cable the default device, which would
@@ -149,14 +144,29 @@ func Uninstall(ctx context.Context, client *http.Client) error {
 	if err := extract(archive, work); err != nil {
 		return err
 	}
-	runCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	defer cancel()
-	command := exec.CommandContext(runCtx, filepath.Join(work, "VBCABLE_Setup_x64.exe"), "-u", "-h")
-	command.Dir = work
-	if out, err := command.CombinedOutput(); err != nil {
-		return fmt.Errorf("VB-CABLE uninstall failed: %v %s", err, strings.TrimSpace(string(out)))
+	if err := runSetup(ctx, work, "-u", "-h"); err != nil {
+		return fmt.Errorf("VB-CABLE uninstall failed: %w", err)
 	}
 	return os.Remove(markerPath())
+}
+
+// runSetup runs the pack's 64-bit installer, renamed setup.exe, in work.
+// Started under its own name, VBCABLE_Setup_x64.exe, the process DeskFerry
+// waited on vanished ("WaitForSingleObject: The handle is invalid") and
+// nothing was installed; as setup.exe it installs silently and exits 0.
+func runSetup(ctx context.Context, work string, args ...string) error {
+	setup := filepath.Join(work, "setup.exe")
+	if err := os.Rename(filepath.Join(work, "VBCABLE_Setup_x64.exe"), setup); err != nil {
+		return err
+	}
+	runCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	command := exec.CommandContext(runCtx, setup, args...)
+	command.Dir = work
+	if out, err := command.CombinedOutput(); err != nil {
+		return fmt.Errorf("%v %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 func download(ctx context.Context, client *http.Client, path string) error {

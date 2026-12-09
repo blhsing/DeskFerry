@@ -1,5 +1,9 @@
 # Release Notes
 
+## 0.22.1 - 2026-12-09
+
+- Fix installing the remote microphone. Turning on Remote microphone in Work Services ran VB-Audio's `VBCABLE_Setup_x64.exe`, which on some PCs vanished at once ("VB-CABLE setup failed: WaitForSingleObject: The handle is invalid.") and installed nothing. DeskFerry now runs the same verified installer renamed `setup.exe`, which installs silently; removing it works the same way.
+
 ## 0.22.0 - 2026-12-09
 
 - Let AI agents work with a Work PC's apps directly instead of reading pixels. New screen tools: `list_windows`, `activate_window` and `close_window` switch to an app by name (such as `claude` or `excel`), title or window id; `ui_invoke`, `ui_set_value`, `ui_toggle`, `ui_select`, `ui_expand` and `ui_focus` press, fill, tick, pick and open controls by the ref that `ui_tree` and `ui_find` now report (or by automation id, name and role), without moving the pointer; `ui_text` reads a document's whole text; and `app_automation` runs a PowerShell script as the Work PC's signed-in user (not elevated) to drive apps through their COM object models, such as Excel, Word and Outlook. App automation needs no setting or confirmation: the Work PC's sharing banner says "Running app automation" while a script runs, and the helper log records each script and its result. Acting tools need remote control, as clicking does. These are protocol additions (capabilities `ui_actions` and `app_automation`); older Work PCs answer that they are unsupported.
