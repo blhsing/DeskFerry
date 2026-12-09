@@ -1,5 +1,10 @@
 # Release Notes
 
+## 0.22.0 - 2026-12-09
+
+- Let AI agents work with a Work PC's apps directly instead of reading pixels. New screen tools: `list_windows`, `activate_window` and `close_window` switch to an app by name (such as `claude` or `excel`), title or window id; `ui_invoke`, `ui_set_value`, `ui_toggle`, `ui_select`, `ui_expand` and `ui_focus` press, fill, tick, pick and open controls by the ref that `ui_tree` and `ui_find` now report (or by automation id, name and role), without moving the pointer; `ui_text` reads a document's whole text; and `app_automation` runs a PowerShell script as the Work PC's signed-in user (not elevated) to drive apps through their COM object models, such as Excel, Word and Outlook. App automation needs no setting or confirmation: the Work PC's sharing banner says "Running app automation" while a script runs, and the helper log records each script and its result. Acting tools need remote control, as clicking does. These are protocol additions (capabilities `ui_actions` and `app_automation`); older Work PCs answer that they are unsupported.
+- Make UI Automation fast and complete on the Work PC. It now runs in one PowerShell process kept open for the session, so `ui_tree`, `ui_find` and the text-cursor lookup answer in milliseconds instead of starting PowerShell each time (about a second), and it registers Windows' client-side providers, so classic Win32 controls (Notepad's text, status bars, title-bar buttons) show their real roles instead of bare panes.
+
 ## 0.21.6 - 2026-12-09
 
 - Stop endless pictures when two PCs view each other. A Work PC now sends its computer name in the screen hello, the Windows Screen Viewer tags its picture windows (main, split and full-screen) with the name of the Work PC they show, and the Work PC's capture helper blacks out its own viewers of the PC that is viewing it, with a note in the middle ("Hidden: this shows …, which is viewing this PC"), instead of sending a picture inside a picture without end. Windows covering such a viewer stay visible; sessions from other PCs and AI agents are unaffected. Loops through three or more PCs still nest.

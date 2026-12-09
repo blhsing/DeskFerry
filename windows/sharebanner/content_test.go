@@ -177,3 +177,13 @@ func TestDescribeSaysWhenTheMicrophoneIsRemote(t *testing.T) {
 		t.Fatalf("title %q / caption %q do not mention the microphone", c.title, c.caption)
 	}
 }
+
+func TestDescribeShowsAppAutomation(t *testing.T) {
+	got := describe(screenview.SessionState{ClientKind: "agent", ClientName: "m50", Live: true, ControlActive: true, Automation: true})
+	if !strings.Contains(got.caption, "Running app automation") {
+		t.Fatalf("caption %q does not say app automation is running", got.caption)
+	}
+	if idle := describe(screenview.SessionState{ClientKind: "agent", Live: true, ControlActive: true}); strings.Contains(idle.caption, "automation") {
+		t.Fatalf("caption %q mentions automation while none runs", idle.caption)
+	}
+}

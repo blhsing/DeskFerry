@@ -14,6 +14,7 @@ import (
 	"log"
 	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -47,6 +48,14 @@ type LiveHost interface {
 	SAS() error
 }
 
+// clipText shortens text for the log.
+func clipText(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	return text[:limit] + "…"
+}
+
 // SessionState is shown on the Work PC's sharing banner.
 type SessionState struct {
 	ClientName string
@@ -59,8 +68,10 @@ type SessionState struct {
 	// Clipboard describes a clipboard transfer that has run for a second or
 	// more, such as "Receiving 2 files from them: 40%"; empty otherwise.
 	Clipboard string
-	Live      bool
-	Ended     bool
+	// Automation says an app automation script is running.
+	Automation bool
+	Live       bool
+	Ended      bool
 }
 
 // LiveServerOptions configures one live session on the Work side.
@@ -134,8 +145,10 @@ type liveServer struct {
 	logf    func(string, ...any)
 
 	controlActive atomic.Bool
-	yieldToHuman  atomic.Bool
-	lastReceived  atomic.Int64
+	// automating counts app automation scripts running, for the banner.
+	automating   atomic.Int32
+	yieldToHuman atomic.Bool
+	lastReceived atomic.Int64
 
 	commands chan Command
 	inputs   chan Command
@@ -250,6 +263,12 @@ func ServeLive(ctx context.Context, rw io.ReadWriter, request Request, opts Live
 	if _, ok := opts.Host.(CaretHost); ok {
 		hello.Capabilities = append(hello.Capabilities, CapabilityCaret)
 	}
+	if _, ok := opts.Host.(UIActionHost); ok {
+		hello.Capabilities = append(hello.Capabilities, CapabilityUIActions)
+	}
+	if _, ok := opts.Host.(AutomationHost); ok {
+		hello.Capabilities = append(hello.Capabilities, CapabilityAppAutomation)
+	}
 	if err := WriteFrame(rw, Frame{Type: FrameHello, Live: &hello}, nil); err != nil {
 		return err
 	}
@@ -338,6 +357,7 @@ func (s *liveServer) notifyState(ended bool) {
 		ControlActive: s.controlActive.Load(),
 		MicActive:     !ended && s.micActive(),
 		Clipboard:     s.clipboardActivity(ended),
+		Automation:    !ended && s.automating.Load() > 0,
 		Live:          true,
 		Ended:         ended,
 	})
@@ -454,6 +474,79 @@ func (s *liveServer) dispatch(ctx context.Context, command Command) {
 				nodes = []UINode{}
 			}
 			s.reply(command.ID, map[string][]UINode{"nodes": nodes}, err)
+		}()
+	case "list_windows", "activate_window", "close_window":
+		host, ok := s.opts.Host.(UIActionHost)
+		if !ok {
+			s.reply(command.ID, nil, commandError("unsupported", "this Work PC cannot list or switch windows"))
+			return
+		}
+		if command.Cmd != "list_windows" && !s.controlActive.Load() {
+			s.reply(command.ID, nil, commandError("control_not_enabled", "take control before switching or closing windows"))
+			return
+		}
+		go func() {
+			switch command.Cmd {
+			case "list_windows":
+				windows, err := host.ListWindows()
+				if windows == nil {
+					windows = []WindowInfo{}
+				}
+				s.reply(command.ID, map[string][]WindowInfo{"windows": windows}, err)
+			case "activate_window":
+				window, err := host.ActivateWindow(command.Window)
+				s.logf("screen activate_window client=%s name=%q window=%q err=%v", s.request.Client, s.request.Name, command.Window, err)
+				s.reply(command.ID, map[string]WindowInfo{"window": window}, err)
+			default:
+				window, err := host.CloseWindow(command.Window)
+				s.logf("screen close_window client=%s name=%q window=%q err=%v", s.request.Client, s.request.Name, command.Window, err)
+				s.reply(command.ID, map[string]WindowInfo{"window": window}, err)
+			}
+		}()
+	case "ui_invoke", "ui_set_value", "ui_toggle", "ui_select", "ui_expand", "ui_focus", "ui_text":
+		host, ok := s.opts.Host.(UIActionHost)
+		if !ok {
+			s.reply(command.ID, nil, commandError("unsupported", "this Work PC cannot act on UI elements"))
+			return
+		}
+		if command.Element == nil || command.Element.Empty() {
+			s.reply(command.ID, nil, commandError("bad_request", "name the element by ref, automation id, name or role"))
+			return
+		}
+		// Reading text is like ui_tree; the rest act like clicks.
+		if command.Cmd != "ui_text" && !s.controlActive.Load() {
+			s.reply(command.ID, nil, commandError("control_not_enabled", "take control before acting on UI elements"))
+			return
+		}
+		go func() {
+			result, err := host.UIAction(uiElementActions[command.Cmd], command)
+			s.reply(command.ID, result, err)
+		}()
+	case "app_automation":
+		host, ok := s.opts.Host.(AutomationHost)
+		if !ok {
+			s.reply(command.ID, nil, commandError("unsupported", "this Work PC cannot run app automation"))
+			return
+		}
+		if !s.controlActive.Load() {
+			s.reply(command.ID, nil, commandError("control_not_enabled", "take control before running app automation"))
+			return
+		}
+		if strings.TrimSpace(command.Script) == "" {
+			s.reply(command.ID, nil, commandError("bad_request", "app_automation needs a script"))
+			return
+		}
+		go func() {
+			// The banner says a script is running for as long as it runs.
+			s.automating.Add(1)
+			s.notifyState(false)
+			timeout := automationTimeout(command)
+			s.logf("screen app_automation started client=%s name=%q timeout=%s script=%q", s.request.Client, s.request.Name, timeout, clipText(command.Script, 2000))
+			result, err := host.RunAutomation(ctx, command.Script, timeout)
+			s.logf("screen app_automation finished client=%s name=%q exit=%d duration=%dms timed_out=%t err=%v output=%q errors=%q", s.request.Client, s.request.Name, result.ExitCode, result.DurationMS, result.TimedOut, err, clipText(result.Output, 2000), clipText(result.Errors, 2000))
+			s.automating.Add(-1)
+			s.notifyState(false)
+			s.reply(command.ID, result, err)
 		}()
 	case "display":
 		displays, ok := s.opts.Source.(DisplaySource)

@@ -134,6 +134,17 @@ type Command struct {
 	Tier string `json:"tier,omitempty"`
 	// Display is a monitor ID from Displays, or "all", for display.
 	Display string `json:"display,omitempty"`
+	// Window names a window for activate_window and close_window: an id from
+	// list_windows, or text matching its app or title.
+	Window string `json:"window,omitempty"`
+	// Element names the element of a ui_* element action.
+	Element *ElementRef `json:"element,omitempty"`
+	// Value is the text for ui_set_value; State is "on" or "off" for
+	// ui_toggle and "collapse" for ui_expand.
+	Value string `json:"value,omitempty"`
+	State string `json:"state,omitempty"`
+	// Script is the PowerShell script of app_automation.
+	Script string `json:"script,omitempty"`
 }
 
 // Status describes the shared screen and this session's control state.
@@ -221,6 +232,8 @@ type UINode struct {
 	Focused      bool   `json:"focused,omitempty"`
 	Rect         [4]int `json:"rect"`
 	Depth        int    `json:"depth"`
+	// Ref names the element for element actions while it exists.
+	Ref string `json:"ref,omitempty"`
 }
 
 // SettleResult answers a settle command.

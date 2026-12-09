@@ -202,17 +202,46 @@ gets exactly one `reply` message.
 | `status` | | status object (below) |
 | `clipboard_get` | | `{"text":"..."}`; needs control (`control_not_enabled` otherwise) |
 | `clipboard_set` | `text` | `{}`; needs control |
-| `ui_tree` | `depth` (default 6), `max_nodes` (default 400), `scope` (`foreground`/`focused`/`desktop`) | `{"nodes":[...]}` |
-| `ui_find` | `text`, `max` (default 20) | `{"nodes":[...]}` |
+| `ui_tree` | `depth` (default 6), `max_nodes` (default 400), `scope` (`foreground`/`focused`/`desktop`), `window` (optional, as below) | `{"nodes":[...]}` |
+| `ui_find` | `text`, `max` (default 20), `window` (optional) | `{"nodes":[...]}` |
+| `list_windows` | | `{"windows":[{"id":"0x1A2B","title","app":"claude.exe","pid","rect":[x,y,w,h],"minimized","foreground"},...]}`, front first, as Alt+Tab lists them. Needs `ui_actions` |
+| `activate_window` | `window`: an `id`, an app name (with or without `.exe`), or text in a title | `{"window":{...}}` once it is in front; needs control and `ui_actions` |
+| `close_window` | `window` | `{"window":{...}}`; asks it to close, as its close button does; needs control and `ui_actions` |
+| `ui_invoke`, `ui_set_value`, `ui_toggle`, `ui_select`, `ui_expand`, `ui_focus` | `element` `{"ref"\|"automation_id","name","role","window"}`; `value` for `ui_set_value`; `state` (`on`/`off`, or `collapse`) | `{"element":{node}}` after the action; needs control and `ui_actions`. Errors: `not_found`, `unsupported` (the element lacks the pattern) |
+| `ui_text` | `element`, `max_nodes` (characters, default and at most 200000) | `{"element":{node},"text":"...","truncated":bool}`: a document's whole text (TextPattern), else its value or name. Needs `ui_actions` |
+| `app_automation` | `script` (Windows PowerShell 5.1), `timeout_ms` (default 60000, at most 600000) | `{"output","errors","exit_code","duration_ms","timed_out","truncated"}`; output and errors are capped at 1 MB each. Needs control and `app_automation` |
 | `sas` | | sends Ctrl+Alt+Del (secure attention sequence) |
 | `display` | `display` (a monitor `id`, or `all`) | `{"display":"..."}`, the area now shared; an unknown id shares every monitor. Needs the `displays` capability |
-| `caret` | | `{"rect":[x,y,w,h],"source":"win32"\|"uia"\|"focus"}` or `{"rect":null}`: the text cursor in framebuffer pixels, from the foreground program's caret, else UI Automation (about a second), else the focused control. Needs the `caret` capability |
+| `caret` | | `{"rect":[x,y,w,h],"source":"win32"\|"uia"\|"focus"}` or `{"rect":null}`: the text cursor in framebuffer pixels, from the foreground program's caret, else UI Automation, else the focused control. Needs the `caret` capability |
 | `audio` | `enable` (bool) | `{"audio":bool}`; turns the Work PC's sound on or off for this session (it starts on when the client listed `"audio"`) |
 | `mic` | `enable` (bool) | `{"mic":bool}`; while control is active, opens the Work PC's virtual microphone for `mic` records. Ending control ends it. Errors: `control_not_enabled`, `unsupported` (no virtual microphone) |
 | `quality` | `max_fps` (1-120), `min_fps` (0-120; 0 = lossless only), `jpeg_quality` (0 = adaptive, else 20-95) | `{}` |
 
 UI nodes: `{"name","role","value","automation_id","class","enabled","focused",
-"rect":[x,y,w,h],"depth"}` with `rect` in framebuffer pixels.
+"rect":[x,y,w,h],"depth","ref"}` with `rect` in framebuffer pixels. `ref` is
+the element's UI Automation runtime id, which names it for element actions
+while it exists.
+
+### Windows, element actions and app automation
+
+A Work PC whose hello lists `ui_actions` answers the window commands and the
+element actions; one listing `app_automation` runs scripts. The capture helper
+answers UI Automation requests through one PowerShell process kept open for
+the session (requests are JSON data, never script text), with the client-side
+providers registered so classic Win32 controls show their real roles and
+patterns; an edit box without a value pattern takes `ui_set_value` through
+`WM_SETTEXT`. `activate_window` taps Alt and briefly shares the foreground
+window's input state, as Windows requires before a background program may
+bring a window to the front.
+
+`app_automation` runs its script in a new Windows PowerShell process in a
+single-threaded apartment, as the session's signed-in user with that user's
+own (not elevated) token even when the helper runs as LocalSystem, so it can
+drive running applications through their COM object models
+(`[Runtime.InteropServices.Marshal]::GetActiveObject('Excel.Application')`)
+and no more. While a script runs the sharing banner adds "Running app
+automation"; every script, its result and its run time are written to the
+Work PC's helper log. A script past its time limit is stopped.
 
 ### Input events
 

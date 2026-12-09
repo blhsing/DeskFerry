@@ -530,6 +530,14 @@ func (a *Agent) Do(ctx context.Context, action string, args Args) (Result, error
 		return Result{Text: fmt.Sprintf("Set the Work PC's clipboard to %d characters.", len([]rune(text)))}, nil
 	case "ui_tree", "ui_find":
 		return a.uiQuery(ctx, action, args)
+	case "list_windows":
+		return a.listWindows(ctx)
+	case "activate_window", "close_window":
+		return a.windowCommand(ctx, action, args)
+	case "ui_invoke", "ui_set_value", "ui_toggle", "ui_select", "ui_expand", "ui_focus", "ui_text":
+		return a.uiAction(ctx, action, args)
+	case "app_automation":
+		return a.appAutomation(ctx, args)
 	case "list_displays":
 		client, err := a.session(ctx)
 		if err != nil {
@@ -640,6 +648,9 @@ func (a *Agent) uiQuery(ctx context.Context, action string, args Args) (Result, 
 	if command.Scope, err = args.str("scope"); err != nil {
 		return Result{}, err
 	}
+	if command.Window, err = args.str("window"); err != nil {
+		return Result{}, err
+	}
 	depth, err := args.number("depth", 0)
 	if err != nil {
 		return Result{}, err
@@ -684,6 +695,9 @@ func (a *Agent) uiQuery(ctx context.Context, action string, args Args) (Result, 
 		}
 		if node.AutomationID != "" {
 			line += " id=" + node.AutomationID
+		}
+		if node.Ref != "" {
+			line += " ref=" + node.Ref
 		}
 		if node.Rect[2] > 0 && node.Rect[3] > 0 {
 			line += fmt.Sprintf(" center=[%d, %d] rect=[%d, %d, %d, %d]", node.Rect[0]+node.Rect[2]/2, node.Rect[1]+node.Rect[3]/2, node.Rect[0], node.Rect[1], node.Rect[2], node.Rect[3])
