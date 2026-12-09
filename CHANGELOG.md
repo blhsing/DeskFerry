@@ -1,5 +1,10 @@
 # Release Notes
 
+## 0.21.5 - 2026-12-09
+
+- Stop the Work PC's screen helper from crashing about every hour. Since 0.20.0 it registered a new Windows callback each time it listed the monitors, and Go allows only about 2000 per process, so the helper died after roughly 67 minutes of sharing (`fatal error: too many callback functions`), ending the screen session and its clipboard channel ("Clipboard sync is unavailable: the Work PC did not open the clipboard channel"). The callback is now registered once. The Windows Screen Viewer's own monitor listing had the same flaw.
+- Make a relay test wait for the relay to record a waiting agent; it failed now and then on slow build machines.
+
 ## 0.21.4 - 2026-12-09
 
 - Keep the toolbar's labels whole after full screen. A Screen Viewer window whose normal position straddles two monitors with different scaling briefly took the other monitor's scaling when it came back from full screen, and its labels kept that monitor's larger font in boxes sized for this one ("Displa", "Min", "Soun"). The viewer now applies its own scaling again once it is back.

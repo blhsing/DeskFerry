@@ -6,6 +6,7 @@ import (
 	"image"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"unsafe"
@@ -29,19 +30,22 @@ type monitorInfoEx struct {
 
 const monitorInfoPrimary = 1
 
-// enumerateDisplays lists the monitors in physical pixels (the capture helper
-// is per-monitor DPI aware), the main one first, then left to right.
-func enumerateDisplays() []Display {
-	var displays []Display
-	callback := syscall.NewCallback(func(monitor, dc, rect, data uintptr) uintptr {
+// The monitor callback is registered once: Go allows only about 2000
+// callbacks per process, and one per listing crashed the capture helper
+// after about an hour of sharing. enumerateMu guards enumerated, which the
+// callback fills during one listing.
+var (
+	enumerateMu       sync.Mutex
+	enumerated        []Display
+	enumerateCallback = syscall.NewCallback(func(monitor, dc, rect, data uintptr) uintptr {
 		info := monitorInfoEx{Size: uint32(unsafe.Sizeof(monitorInfoEx{}))}
 		if ok, _, _ := procGetMonitorInfoW.Call(monitor, uintptr(unsafe.Pointer(&info))); ok == 0 {
 			return 1
 		}
 		device := windows.UTF16ToString(info.Device[:])
-		displays = append(displays, Display{
+		enumerated = append(enumerated, Display{
 			ID:      device,
-			Name:    displayName(device, len(displays)+1),
+			Name:    displayName(device, len(enumerated)+1),
 			X:       int(info.Monitor.Left),
 			Y:       int(info.Monitor.Top),
 			Width:   int(info.Monitor.Right - info.Monitor.Left),
@@ -50,7 +54,17 @@ func enumerateDisplays() []Display {
 		})
 		return 1
 	})
-	procEnumDisplayMonitors.Call(0, 0, callback, 0)
+)
+
+// enumerateDisplays lists the monitors in physical pixels (the capture helper
+// is per-monitor DPI aware), the main one first, then left to right.
+func enumerateDisplays() []Display {
+	enumerateMu.Lock()
+	enumerated = nil
+	procEnumDisplayMonitors.Call(0, 0, enumerateCallback, 0)
+	displays := enumerated
+	enumerated = nil
+	enumerateMu.Unlock()
 	sort.SliceStable(displays, func(i, j int) bool {
 		if displays[i].Primary != displays[j].Primary {
 			return displays[i].Primary
