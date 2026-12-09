@@ -136,6 +136,9 @@ type banner struct {
 	// drags the banner.
 	anchorX, anchorY int32
 	userMoved        bool
+	// sizeChanged is set when a render changed the banner's size; the
+	// others then lay out again around it.
+	sizeChanged bool
 
 	hover, pressed int // button index, or -1
 	buttonsMovedAt time.Time
@@ -209,7 +212,7 @@ func newBanner(actions Actions, initial screenview.SessionState) (*banner, error
 	b.markOrder()
 	// The first banner opens where the person last dragged one; others
 	// line up clear of it.
-	if x, y, ok := loadPosition(); ok && len(b.otherBanners()) == 0 {
+	if x, y, ok := loadPosition(); ok && !b.hasOtherBanners() {
 		b.userMoved, b.anchorX, b.anchorY = true, x, y
 		b.markMoved()
 	}
@@ -220,6 +223,7 @@ func newBanner(actions Actions, initial screenview.SessionState) (*banner, error
 	b.view = describe(initial)
 	b.render()
 	win.ShowWindow(hwnd, swShowNoActivate)
+	b.relayoutOthers()
 	b.assertTopmost()
 	win.SetTimer(hwnd, timerTopmost, topmostIntervalMS, 0)
 	return b, nil
@@ -277,13 +281,19 @@ func (b *banner) handle(hwnd win.HWND, msg uint32, wParam, lParam uintptr) uintp
 	case win.WM_DESTROY:
 		win.KillTimer(hwnd, timerTopmost)
 		win.KillTimer(hwnd, timerPending)
+		// Leave the rows first, so the others close the gap at once.
+		win.ShowWindow(hwnd, win.SW_HIDE)
 		b.clearProps()
+		b.relayoutOthers()
 		banners.Delete(hwnd)
 		b.releaseResources()
 		win.PostQuitMessage(0)
 		return 0
 	case wmMouseActivate:
 		return maNoActivate
+	case msgRelayout:
+		b.restack()
+		return 0
 	case win.WM_TIMER:
 		switch wParam {
 		case timerTopmost:
@@ -466,6 +476,8 @@ func (b *banner) mouseUp(x, y int32) {
 	wasActive := b.dragging || pressed >= 0
 	if b.dragging && b.userMoved && (b.anchorX != b.dragAnchorX || b.anchorY != b.dragAnchorY) {
 		savePosition(b.anchorX, b.anchorY)
+		// The rows keep clear of a dragged banner where it now is.
+		b.relayoutOthers()
 	}
 	b.dragging = false
 	b.pressed = -1
@@ -577,8 +589,8 @@ func (b *banner) clampAnchor() {
 	work := b.currentWorkArea()
 	width, height := b.layout.width, b.layout.height
 	if !b.userMoved {
-		b.anchorX = (work.Left + work.Right) / 2
-		b.anchorY = stackedTop(b.anchorX, work.Top+b.px(topGap), width, height, b.px(topGap), b.otherBanners())
+		row, moved := b.rowsAndMoved()
+		b.anchorX, b.anchorY = rowPlace(work, work.Top+b.px(topGap), b.px(topGap), row, moved)
 		return
 	}
 	half := width / 2
@@ -746,8 +758,13 @@ func (b *banner) render() {
 		b.renderAgain = false
 		b.renderOnce()
 		if !b.renderAgain {
-			return
+			break
 		}
+	}
+	if b.sizeChanged {
+		// Minimized or restored: the banners beside it make room or close up.
+		b.sizeChanged = false
+		b.relayoutOthers()
 	}
 }
 
@@ -766,6 +783,9 @@ func (b *banner) renderOnce() {
 
 	if l := b.computeLayout(mem); l != b.layout {
 		// The buttons moved under the cursor: drop hover and any press.
+		if l.width != b.layout.width || l.height != b.layout.height {
+			b.sizeChanged = true
+		}
 		b.layout = l
 		b.buttonsMovedAt = time.Now()
 		b.hover = -1

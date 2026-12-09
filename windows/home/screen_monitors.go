@@ -193,7 +193,9 @@ func (v *screenViewer) openView(displayID, title string, bounds walk.Rectangle, 
 	} else {
 		_ = view.mw.SetBoundsPixels(bounds)
 	}
+	view.tagLoop(v.loopHost)
 	view.mw.Closing().Attach(func(_ *bool, _ walk.CloseReason) {
+		view.tagLoop("")
 		if !view.closing {
 			v.onUI(func() { v.viewClosedByUser(view) })
 		}

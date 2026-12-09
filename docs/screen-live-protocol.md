@@ -174,6 +174,20 @@ main monitor comes first, then left to right. Status messages carry the same
 two fields and change when monitors are added, removed or chosen. Every
 session starts with `"all"`; viewers send `display` for a remembered choice.
 
+### Viewing loops
+
+The hello also carries the Work PC's computer name, `"host":"M50-BEN_HSING"`
+(older Work PCs leave it out). The Windows Screen Viewer tags each of its
+picture windows with that name: the window property `DeskFerryViewerOf` holds
+a global atom with the lower-case name, and `DeskFerryViewerCanvas` the handle
+of the window the picture is drawn in. When a PC views a Work PC that is
+viewing it back, the Work PC's capture helper finds its own viewer windows
+tagged with the name of the viewing PC (the `name` in the client's request)
+and sends a copy of each frame with the visible part of their pictures
+blacked out and a note in the middle, so the two pictures do not nest
+without end. Windows covering such a viewer stay visible; other sessions are
+unaffected. Loops through three or more PCs are not detected.
+
 ## JSON commands (client to Work)
 
 Every command has `cmd` and an optional numeric `id`. A command with an `id`

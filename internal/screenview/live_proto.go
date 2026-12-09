@@ -73,6 +73,9 @@ type Hello struct {
 	// (DisplayAll for every monitor); present with the displays capability.
 	Displays []Display `json:"displays,omitempty"`
 	Display  string    `json:"display,omitempty"`
+	// Host is the Work PC's computer name; a viewer tags its windows with it
+	// so the capture helper there can black out a viewer looking back.
+	Host string `json:"host,omitempty"`
 }
 
 // EncodedRect is one encoded framebuffer region.

@@ -186,6 +186,9 @@ func inputDesktopName() string {
 type liveSource struct {
 	worker *desktopWorker
 
+	// loops blacks out this PC's viewers of the PC viewing it.
+	loops loopMaskState
+
 	// displays lists the monitors (refreshed every few seconds), display is
 	// the chosen monitor's ID or DisplayAll, and area is what is shared, in
 	// virtual-screen pixels.

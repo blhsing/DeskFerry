@@ -1,5 +1,10 @@
 # Release Notes
 
+## 0.21.6 - 2026-12-09
+
+- Stop endless pictures when two PCs view each other. A Work PC now sends its computer name in the screen hello, the Windows Screen Viewer tags its picture windows (main, split and full-screen) with the name of the Work PC they show, and the Work PC's capture helper blacks out its own viewers of the PC that is viewing it, with a note in the middle ("Hidden: this shows …, which is viewing this PC"), instead of sending a picture inside a picture without end. Windows covering such a viewer stay visible; sessions from other PCs and AI agents are unaffected. Loops through three or more PCs still nest.
+- Line up several sharing banners side by side. Banners the person at the Work PC has not moved now sit in one row centred at the top of the main screen, in the order they appeared, instead of stacking downwards; when one opens, closes, or is minimized or restored, the others move at once to keep the row centred. A row too wide for the screen continues below, and banners the person dragged stay put with the rows kept clear of them.
+
 ## 0.21.5 - 2026-12-09
 
 - Stop the Work PC's screen helper from crashing about every hour. Since 0.20.0 it registered a new Windows callback each time it listed the monitors, and Go allows only about 2000 per process, so the helper died after roughly 67 minutes of sharing (`fatal error: too many callback functions`), ending the screen session and its clipboard channel ("Clipboard sync is unavailable: the Work PC did not open the clipboard channel"). The callback is now registered once. The Windows Screen Viewer's own monitor listing had the same flaw.

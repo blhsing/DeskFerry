@@ -12,6 +12,7 @@ import (
 	"image/png"
 	"io"
 	"log"
+	"os"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -241,6 +242,7 @@ func ServeLive(ctx context.Context, rw io.ReadWriter, request Request, opts Live
 		Capabilities:   liveCapabilities(opts.VideoEncoder != nil, opts.Audio != nil, opts.Mic != nil && opts.ControlAllowed, clipHub != nil),
 		ClipboardToken: clipboardToken,
 	}
+	hello.Host, _ = os.Hostname()
 	if displays, ok := opts.Source.(DisplaySource); ok {
 		hello.Capabilities = append(hello.Capabilities, CapabilityDisplays)
 		hello.Displays, hello.Display = displays.Displays(), displays.Display()
@@ -776,6 +778,12 @@ func (s *liveServer) frameLoop(ctx context.Context, first *image.RGBA) error {
 		frame, changed, err := s.opts.Source.Next(timeout)
 		if err != nil {
 			return err
+		}
+		if masker, ok := s.opts.Source.(LoopMasker); ok {
+			// This PC's viewers of the PC viewing it would repeat endlessly.
+			var masksChanged bool
+			frame, masksChanged = masker.MaskLoops(s.request.Name, frame)
+			changed = changed || masksChanged
 		}
 		captureTime := time.Since(captureStarted)
 		diffStarted := time.Now()

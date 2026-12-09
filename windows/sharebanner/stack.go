@@ -3,6 +3,7 @@
 package sharebanner
 
 import (
+	"sort"
 	"syscall"
 	"time"
 	"unsafe"
@@ -11,31 +12,82 @@ import (
 )
 
 // Several screen sessions (a person and an AI agent, say) each show their own
-// banner, from their own helper process. Banners the user has not moved stack
-// from the top of the work area in the order they appeared, so none covers
-// another; each banner records that order, and whether it was moved, in
-// window properties the other banners read.
+// banner, from their own helper process. Banners the user has not moved sit
+// side by side in one row centred at the top of the main work area, in the
+// order they appeared, wrapping onto further rows when they do not fit; a
+// banner the user dragged stays put and the rows keep clear of it. Each
+// banner records that order, and whether it was moved, in window properties
+// the other banners read, and computes its own place in the same rows, so all
+// agree without one process directing the others. A banner that appears,
+// closes or changes size asks the others to lay out again at once.
 
 var (
-	procFindWindowExW = user32.NewProc("FindWindowExW")
-	procGetPropW      = user32.NewProc("GetPropW")
-	procSetPropW      = user32.NewProc("SetPropW")
-	procRemovePropW   = user32.NewProc("RemovePropW")
+	procFindWindowExW          = user32.NewProc("FindWindowExW")
+	procGetPropW               = user32.NewProc("GetPropW")
+	procSetPropW               = user32.NewProc("SetPropW")
+	procRemovePropW            = user32.NewProc("RemovePropW")
+	procRegisterWindowMessageW = user32.NewProc("RegisterWindowMessageW")
 
 	propOrder = syscall.StringToUTF16Ptr("DeskFerryShareBannerOrder")
 	propMoved = syscall.StringToUTF16Ptr("DeskFerryShareBannerMoved")
+
+	// msgRelayout asks a banner to take its place in the rows again.
+	msgRelayout = func() uint32 {
+		id, _, _ := procRegisterWindowMessageW.Call(uintptr(unsafe.Pointer(syscall.StringToUTF16Ptr("DeskFerryShareBannerRelayout"))))
+		return uint32(id)
+	}()
 )
 
-// stackedTop returns the top edge for a banner of width x height centred at
-// centerX: top, or just below the earlier banners it would otherwise overlap,
-// keeping gap between them.
-func stackedTop(centerX, top, width, height, gap int32, earlier []win.RECT) int32 {
-	left := centerX - width/2
-	right := left + width
+// rowBanner is one banner of the rows: its size, and whether it is the one
+// asking for its place.
+type rowBanner struct {
+	width, height int32
+	self          bool
+}
+
+// rowPlace returns the centre x and top y of the banner marked self among
+// row, laid side by side from top with gap between them and centred in work;
+// banners that do not fit the width go on a further row below. A row that
+// would overlap a dragged banner (moved) goes below it.
+func rowPlace(work win.RECT, top, gap int32, row []rowBanner, moved []win.RECT) (int32, int32) {
+	centre := (work.Left + work.Right) / 2
+	available := work.Right - work.Left
 	y := top
+	for start := 0; start < len(row); {
+		// The banners of this row: as many as fit, and always at least one.
+		end, width, height := start, int32(0), int32(0)
+		for end < len(row) {
+			next := width + row[end].width
+			if end > start {
+				next += gap
+			}
+			if end > start && next > available {
+				break
+			}
+			width, height = next, max(height, row[end].height)
+			end++
+		}
+		left := centre - width/2
+		y = clearOf(left, left+width, y, height, gap, moved)
+		x := left
+		for index := start; index < end; index++ {
+			if row[index].self {
+				return x + row[index].width/2, y
+			}
+			x += row[index].width + gap
+		}
+		y += height + gap
+		start = end
+	}
+	return centre, top
+}
+
+// clearOf returns the first top edge at or below y where a band from left to
+// right, height high, keeps gap clear of every rectangle in others.
+func clearOf(left, right, y, height, gap int32, others []win.RECT) int32 {
 	for moved := true; moved; {
 		moved = false
-		for _, other := range earlier {
+		for _, other := range others {
 			if other.Left < right && other.Right > left && other.Top < y+height+gap && other.Bottom+gap > y {
 				y = other.Bottom + gap
 				moved = true
@@ -61,36 +113,73 @@ func (b *banner) clearProps() {
 	procRemovePropW.Call(uintptr(b.hwnd), uintptr(unsafe.Pointer(propMoved)))
 }
 
-// otherBanners returns the visible banners this one must keep clear of: those
-// that appeared before it, and any the user moved.
-func (b *banner) otherBanners() []win.RECT {
-	mine, _, _ := procGetPropW.Call(uintptr(b.hwnd), uintptr(unsafe.Pointer(propOrder)))
-	var rects []win.RECT
+// bannerWindows calls visit for every other visible banner window.
+func (b *banner) bannerWindows(visit func(hwnd uintptr)) {
 	var previous uintptr
 	for {
 		hwnd, _, _ := procFindWindowExW.Call(0, previous, uintptr(unsafe.Pointer(classNamePtr)), 0)
 		if hwnd == 0 {
-			return rects
+			return
 		}
 		previous = hwnd
-		if win.HWND(hwnd) == b.hwnd || !win.IsWindowVisible(win.HWND(hwnd)) {
-			continue
-		}
-		order, _, _ := procGetPropW.Call(hwnd, uintptr(unsafe.Pointer(propOrder)))
-		moved, _, _ := procGetPropW.Call(hwnd, uintptr(unsafe.Pointer(propMoved)))
-		earlier := order != 0 && (order < mine || (order == mine && hwnd < uintptr(b.hwnd)))
-		if !earlier && moved == 0 {
-			continue
-		}
-		var rect win.RECT
-		if win.GetWindowRect(win.HWND(hwnd), &rect) {
-			rects = append(rects, rect)
+		if win.HWND(hwnd) != b.hwnd && win.IsWindowVisible(win.HWND(hwnd)) {
+			visit(hwnd)
 		}
 	}
 }
 
-// restack moves a banner the user has not moved to its place in the stack,
-// for example up after a banner above it closed.
+// rowsAndMoved returns the banners of the rows in the order they appeared,
+// this one included, and the rectangles of the banners the user dragged.
+func (b *banner) rowsAndMoved() ([]rowBanner, []win.RECT) {
+	type entry struct {
+		order, hwnd uintptr
+		banner      rowBanner
+	}
+	mine, _, _ := procGetPropW.Call(uintptr(b.hwnd), uintptr(unsafe.Pointer(propOrder)))
+	entries := []entry{{order: mine, hwnd: uintptr(b.hwnd), banner: rowBanner{width: b.layout.width, height: b.layout.height, self: true}}}
+	var moved []win.RECT
+	b.bannerWindows(func(hwnd uintptr) {
+		var rect win.RECT
+		if !win.GetWindowRect(win.HWND(hwnd), &rect) {
+			return
+		}
+		if dragged, _, _ := procGetPropW.Call(hwnd, uintptr(unsafe.Pointer(propMoved))); dragged != 0 {
+			moved = append(moved, rect)
+			return
+		}
+		order, _, _ := procGetPropW.Call(hwnd, uintptr(unsafe.Pointer(propOrder)))
+		if order == 0 {
+			return
+		}
+		entries = append(entries, entry{order: order, hwnd: hwnd, banner: rowBanner{width: rect.Right - rect.Left, height: rect.Bottom - rect.Top}})
+	})
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].order != entries[j].order {
+			return entries[i].order < entries[j].order
+		}
+		return entries[i].hwnd < entries[j].hwnd
+	})
+	row := make([]rowBanner, len(entries))
+	for index, entry := range entries {
+		row[index] = entry.banner
+	}
+	return row, moved
+}
+
+// hasOtherBanners reports whether another banner is showing.
+func (b *banner) hasOtherBanners() bool {
+	found := false
+	b.bannerWindows(func(uintptr) { found = true })
+	return found
+}
+
+// relayoutOthers asks every other banner to take its place again.
+func (b *banner) relayoutOthers() {
+	b.bannerWindows(func(hwnd uintptr) { win.PostMessage(win.HWND(hwnd), msgRelayout, 0, 0) })
+}
+
+// restack moves a banner the user has not moved to its place in the rows,
+// for example towards the centre after a banner beside it closed.
 func (b *banner) restack() {
 	if b.userMoved || b.dragging {
 		return

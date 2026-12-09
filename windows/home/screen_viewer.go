@@ -71,6 +71,9 @@ type screenViewer struct {
 	mainDisplay string
 	views       []*monitorView
 	split       bool
+	// loopHost is the computer name of the Work PC this session shows; the
+	// viewer's windows carry it so a capture of this PC can hide them from it.
+	loopHost string
 	// singleFullscreen: full screen shows the one monitor chosen in
 	// Display on the monitor the window was on.
 	singleFullscreen bool
@@ -438,6 +441,8 @@ func (v *screenViewer) createWindow(title string) error {
 	go v.inputSender()
 	v.mw.Closing().Attach(func(_ *bool, _ walk.CloseReason) {
 		v.closeBar()
+		// A window must lose its tag before it closes.
+		v.tagViewerWindows("")
 		v.closeViews()
 		v.mu.Lock()
 		v.closed = true
@@ -641,6 +646,10 @@ func (v *screenViewer) runSession(ctx context.Context, reconnecting bool) (bool,
 	go v.sendSoundQuality(client)
 	go v.startDisplays(client)
 	go v.applyAutoCopySetting(client)
+	// Tag the windows with the Work PC's name for this session.
+	host := client.Hello().Host
+	v.onUI(func() { v.tagViewerWindows(host) })
+	defer v.onUI(func() { v.tagViewerWindows("") })
 	// sessionCtx ends with this session, whichever side ends it.
 	sessionCtx, sessionCancel := context.WithCancel(ctx)
 	defer sessionCancel()
