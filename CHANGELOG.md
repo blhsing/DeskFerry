@@ -1,5 +1,11 @@
 # Release Notes
 
+## 0.23.1 - 2026-12-09
+
+- Fix the screen frame rate staying low over slow connections. When acknowledgements took a while to come back, the first second after a step to stronger compression still counted frames encoded at the lighter level, so every step looked useless, was undone and was then held off for longer and longer; the picture could stay at a few frames per second. The Work PC now judges a step to stronger compression from its second second, as it already did for video, and the rate climbs as it does on a fast connection.
+- Make copied images much smaller to sync. A copied picture travelled as PNG and also in every other format the program put on the clipboard; a screenshot's metafile version alone could be 30 MB, so a 1.7 MB image took 31 MB and arrived long after it was pasted. Copies of the same picture (the metafile, TIFF, and `image/png` and bitmap duplicates) are no longer sent when the copy has a PNG or bitmap; the receiving PC rebuilds the bitmap formats. Office's own drawing formats and GIFs still travel.
+- Show clipboard transfers in full screen. A copy that takes more than a second now shows its progress in a note below the Windows Screen Viewer's full-screen bar, where the status line is hidden, then says when it has reached the other PC.
+
 ## 0.23.0 - 2026-12-09
 
 - Add a privacy screen. A new **Privacy screen** toggle in the Windows Screen Viewer (toolbar and full-screen bar), the macOS viewer and the Android viewer makes the Work PC's monitors look black and mutes its speakers for people near it, while the viewer still sees the live screen, takes screenshots, controls it and hears its sound. The black windows are left out of screen capture by Windows (Windows 10 version 2004 or later), and muting the speakers leaves the captured sound untouched. The Work PC's sharing banner stays visible above the black and says the privacy screen is on; anyone there can still stop sharing. The privacy screen needs remote control to be allowed and ends with its session; speakers a crashed session left muted are unmuted by the Work service. The lock, sign-in and UAC screens are not covered. Protocol addition: capability and command `privacy`.

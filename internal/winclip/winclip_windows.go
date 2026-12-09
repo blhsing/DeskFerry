@@ -195,6 +195,10 @@ func read() (*clipdata.Data, error) {
 	var dib []byte
 	var pngRaw []byte
 	virtualFiles := false
+	// Where the bitmap and the metafile came in the listing: Windows lists
+	// formats it makes from others after the ones the program set, so a
+	// bitmap listed first is the program's own.
+	order, dibAt, emfAt := 0, -1, -1
 	var enumErr error
 	formats := 0
 	func() {
@@ -205,6 +209,7 @@ func read() (*clipdata.Data, error) {
 		seen := map[uint32]bool{}
 		handle := func(id uint32) {
 			seen[id] = true
+			order++
 			switch {
 			case id == cfUnicodeText:
 				if raw := clipboardBytes(id); raw != nil {
@@ -217,9 +222,15 @@ func read() (*clipdata.Data, error) {
 				}
 			case id == cfDIBV5:
 				dib = clipboardBytes(id)
+				if dibAt < 0 {
+					dibAt = order
+				}
 			case id == cfDIB:
 				if dib == nil {
 					dib = clipboardBytes(id)
+				}
+				if dibAt < 0 {
+					dibAt = order
 				}
 			case id == cfHDrop:
 				handle, _, _ := procGetClipboardData.Call(cfHDrop)
@@ -233,6 +244,7 @@ func read() (*clipdata.Data, error) {
 					}
 				}
 			case id == cfEnhMetaFile:
+				emfAt = order
 				handle, _, _ := procGetClipboardData.Call(cfEnhMetaFile)
 				if handle != 0 {
 					size, _, _ := procGetEnhMetaFileBits.Call(handle, 0, 0)
@@ -309,6 +321,11 @@ func read() (*clipdata.Data, error) {
 		if converted, err := DIBToPNG(dib); err == nil {
 			data.Items = append(data.Items, clipdata.Item{Format: clipdata.PNG, Data: converted})
 		}
+	}
+	if pngRaw != nil || (dibAt >= 0 && (emfAt < 0 || dibAt < emfAt)) {
+		// The picture already travels as PNG; copies of it in other
+		// formats only made the transfer many times larger.
+		raws = withoutImageCopies(raws)
 	}
 	data.Items = append(data.Items, raws...)
 	if len(paths) > 0 {

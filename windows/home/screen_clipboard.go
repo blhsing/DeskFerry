@@ -31,6 +31,8 @@ type viewerClipboard struct {
 	lastDigest [32]byte
 	// unavailableShown limits "clipboard sync unavailable" to once a session.
 	unavailableShown bool
+	// noticeShown: a transfer's progress is up below the full-screen bar.
+	noticeShown bool
 }
 
 var clipboardFolderCleanup sync.Once
@@ -101,6 +103,7 @@ func (v *screenViewer) onClipboard(data *clipdata.Data) {
 	if err := winclip.Write(data, data.FilesDir); err != nil {
 		v.owner.appendLog("Could not copy the Work PC's clipboard to this PC: %v.", err)
 		v.setStatus("Could not copy the Work PC's clipboard to this PC: " + err.Error())
+		v.endBarNotice("Could not copy the Work PC's clipboard to this PC: " + err.Error())
 		if data.FilesDir != "" {
 			_ = os.RemoveAll(data.FilesDir)
 		}
@@ -124,6 +127,7 @@ func (v *screenViewer) onClipboard(data *clipdata.Data) {
 	}
 	v.owner.appendLog("%s", status)
 	v.setStatus(status)
+	v.endBarNotice(status)
 }
 
 // newClipboardFilesDir makes the folder for one received copy's files.

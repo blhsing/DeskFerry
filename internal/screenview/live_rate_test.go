@@ -243,12 +243,32 @@ func (r *delayedReader) Read(p []byte) (int, error) {
 }
 
 // With 200 ms of latency on the acknowledgements, a sender that keeps only
-// one frame in flight is limited to a few frames a second however fast the
-// link is.
+// one frame in flight is limited to about five frames a second however fast
+// the link is. The same stream without latency first measures what this
+// machine delivers, since encoding photographs takes most of a slow CI
+// runner's CPU; with latency it must keep most of that rate.
 func TestFramesArePipelinedOverLatency(t *testing.T) {
 	if testing.Short() {
-		t.Skip("takes about 12 seconds")
+		t.Skip("takes about 24 seconds")
 	}
+	baseline := streamFrameRate(t, 0, "without latency")
+	if baseline < 10 {
+		// Below about ten frames a second a sender that waits for every
+		// acknowledgement (about five) cannot be told apart from one that
+		// pipelines: there is nothing to check on this machine.
+		t.Skipf("this machine delivers only %.1f fps even without latency", baseline)
+	}
+	late := streamFrameRate(t, 200*time.Millisecond, "with 200 ms ack latency")
+	if want := 0.6 * baseline; late < want {
+		t.Fatalf("only %.1f fps with 200 ms ack latency, %.1f without: frames are not pipelined (want at least %.1f)", late, baseline, want)
+	}
+}
+
+// streamFrameRate streams changing photographs over a 4 MB/s link whose
+// acknowledgements arrive latency late, and returns the frame rate over the
+// last four of twelve seconds, once compression has settled.
+func streamFrameRate(t *testing.T, latency time.Duration, name string) float64 {
+	t.Helper()
 	var frames []*image.RGBA
 	for seed := int64(1); seed <= 6; seed++ {
 		frames = append(frames, photoFrame(1280, 720, seed))
@@ -257,7 +277,7 @@ func TestFramesArePipelinedOverLatency(t *testing.T) {
 	serverSide, clientSide := net.Pipe()
 	go func() {
 		defer serverSide.Close()
-		reader := bufio.NewReader(newDelayedReader(serverSide, 200*time.Millisecond))
+		reader := bufio.NewReader(newDelayedReader(serverSide, latency))
 		line, err := reader.ReadBytes('\n')
 		if err != nil {
 			return
@@ -294,32 +314,59 @@ func TestFramesArePipelinedOverLatency(t *testing.T) {
 			perSecond[second]++
 		}
 	}
-	t.Logf("frames per second with 200 ms ack latency: %v", perSecond)
 	late := float64(perSecond[8]+perSecond[9]+perSecond[10]+perSecond[11]) / 4
-	if late < 25 {
-		t.Fatalf("only %.1f fps over a 4 MB/s link with 200 ms latency", late)
-	}
+	t.Logf("frames per second %s: %v (%.1f fps at the end)", name, perSecond, late)
+	return late
 }
 
 func TestControllerSkipsAStepThatDidNotHelp(t *testing.T) {
+	c := newFPSController([]string{FeatureScaledJPEG}, false, nil)
+	now := time.Now()
+	second := func(fps float64) {
+		now = now.Add(time.Second)
+		c.decide(now, fps, true, true, int64(fps), 0)
+	}
+	c.decide(now, 3, true, true, 3, 0)
+	if c.level != 1 {
+		t.Fatalf("level = %d, want a trial of 1", c.level)
+	}
+	second(3) // warm-up: frames of the old level still arriving
+	second(6) // level 1 helped
+	second(6)
+	if c.level != 2 {
+		t.Fatalf("level = %d, want a trial of 2", c.level)
+	}
+	second(6)   // warm-up
+	second(6.2) // level 2 did not help
+	if c.level != 1 {
+		t.Fatalf("level = %d, want a revert to 1", c.level)
+	}
+	second(6)
+	if c.level != 3 {
+		t.Fatalf("level = %d, want level 2 skipped for a trial of 3", c.level)
+	}
+}
+
+// TestControllerWaitsBeforeJudgingStrongerCompression: with slow
+// acknowledgements the first window after a step still counts frames of the
+// lighter level, so judging it then rejected every step and left the frame
+// rate low. A step that helps only from its second window is kept.
+func TestControllerWaitsBeforeJudgingStrongerCompression(t *testing.T) {
 	c := newFPSController([]string{FeatureScaledJPEG}, false, nil)
 	now := time.Now()
 	c.decide(now, 3, true, true, 3, 0)
 	if c.level != 1 {
 		t.Fatalf("level = %d, want a trial of 1", c.level)
 	}
-	c.decide(now.Add(time.Second), 6, true, true, 6, 0) // level 1 helped
-	c.decide(now.Add(2*time.Second), 6, true, true, 6, 0)
-	if c.level != 2 {
-		t.Fatalf("level = %d, want a trial of 2", c.level)
-	}
-	c.decide(now.Add(3*time.Second), 6.2, true, true, 6, 0) // level 2 did not help
+	now = now.Add(time.Second)
+	c.decide(now, 2, true, true, 2, 0) // no gain yet: still the old frames
 	if c.level != 1 {
-		t.Fatalf("level = %d, want a revert to 1", c.level)
+		t.Fatalf("level = %d after the first window, want the trial still running", c.level)
 	}
-	c.decide(now.Add(4*time.Second), 6, true, true, 6, 0)
-	if c.level != 3 {
-		t.Fatalf("level = %d, want level 2 skipped for a trial of 3", c.level)
+	now = now.Add(time.Second)
+	c.decide(now, 12, true, true, 12, 0)
+	if c.level != 1 || c.trial != nil {
+		t.Fatalf("level = %d, trial %+v: the step that helped was not kept", c.level, c.trial)
 	}
 }
 

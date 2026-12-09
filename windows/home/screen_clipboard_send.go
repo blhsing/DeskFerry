@@ -63,10 +63,15 @@ func (v *screenViewer) onClipboardEvent(event screenview.ClipboardEvent) {
 	switch event.Kind {
 	case screenview.ClipboardProgress:
 		v.setStatus(event.ProgressText() + "...")
+		v.showBarNotice(event.ProgressText()+"...", 0)
+		v.clip.mu.Lock()
+		v.clip.noticeShown = true
+		v.clip.mu.Unlock()
 	case screenview.ClipboardApplied:
 		text := fmt.Sprintf("Copied %s to the Work PC.", event.Summary)
 		v.owner.appendLog("%s", text)
 		v.setStatus(text)
+		v.endBarNotice(text)
 	case screenview.ClipboardFailed:
 		text := "Clipboard sync failed: " + event.Err.Error()
 		if event.Outgoing {
@@ -74,6 +79,7 @@ func (v *screenViewer) onClipboardEvent(event screenview.ClipboardEvent) {
 		}
 		v.owner.appendLog("%s.", text)
 		v.setStatus(text)
+		v.endBarNotice(text)
 	case screenview.ClipboardUnavailable:
 		v.clip.mu.Lock()
 		shown := v.clip.unavailableShown
@@ -83,6 +89,18 @@ func (v *screenViewer) onClipboardEvent(event screenview.ClipboardEvent) {
 		if !shown {
 			v.setStatus("Clipboard sync is unavailable: " + event.Err.Error())
 		}
+	}
+}
+
+// endBarNotice replaces a transfer's progress note in full screen with how it
+// ended; a copy that finished within a second shows no note at all.
+func (v *screenViewer) endBarNotice(text string) {
+	v.clip.mu.Lock()
+	shown := v.clip.noticeShown
+	v.clip.noticeShown = false
+	v.clip.mu.Unlock()
+	if shown {
+		v.showBarNotice(text, barNoticeLinger)
 	}
 }
 

@@ -334,10 +334,11 @@ func (c *fpsController) decide(now time.Time, fps float64, busy, active bool, fr
 			next = video
 		}
 		c.remembered = 0
-		c.trial = &rateTrial{from: c.level, to: next, before: fps}
-		if c.levels[next].Video {
-			c.trial.warmup = 1
-		}
+		// Frames encoded at the lighter level are still arriving during the
+		// first window (all the more so when acknowledgements come back
+		// slowly), so the stronger level is judged from the second; judged
+		// from the first, every step looked useless and the rate stayed low.
+		c.trial = &rateTrial{from: c.level, to: next, before: fps, warmup: 1}
 		c.setLevel(next, fmt.Sprintf("trying more compression at %.1f fps", fps))
 	case spare && c.level > 0 && now.After(c.downCooldown[c.level]) && c.headroom >= headroomWindows:
 		c.headroom = 0

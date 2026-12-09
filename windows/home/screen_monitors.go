@@ -37,6 +37,7 @@ const (
 	wsBorder        = 0x00800000
 	wsClipChildren  = 0x02000000
 	wsExToolWindow  = 0x00000080
+	wsExNoActivate  = 0x08000000
 	swpFrameChanged = 0x0020
 	vkEscape        = 0x1B
 )
@@ -667,6 +668,8 @@ type floatingBar struct {
 	dragCursor win.POINT
 	dragOrigin image.Point
 	grip       *walk.CustomWidget
+	// notice is the note below the bar (nil until first shown).
+	notice *barNotice
 }
 
 func (v *screenViewer) openBar(owner *monitorView) {
@@ -826,6 +829,9 @@ func barPosition(monitor walk.Rectangle, width, top int) (int, int) {
 func (v *screenViewer) closeBar() {
 	bar := v.bar
 	v.bar = nil
+	if bar != nil && bar.notice != nil && bar.notice.hide != nil {
+		bar.notice.hide.Stop()
+	}
 	if bar != nil && bar.mw != nil {
 		bar.mw.Close()
 	}
