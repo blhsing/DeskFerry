@@ -20,6 +20,7 @@ import (
 
 	"nhooyr.io/websocket"
 
+	"deskferry/internal/clipdata"
 	"deskferry/internal/osuser"
 	"deskferry/internal/screenview"
 	"deskferry/internal/tunnel"
@@ -401,7 +402,37 @@ func (s *macScreenSocket) handle(ctx context.Context, kind string, seq uint64, e
 		}()
 	case "clipboard_sync":
 		s.setClipboardSync(ctx, client, enable)
+	case "copy_screenshot":
+		go s.copyScreenshot(ctx, client)
 	}
+}
+
+// copyScreenshot puts the Work PC's current screen on the Mac's clipboard
+// as PNG. The agent writes it, so clipboard sync knows it as its own copy
+// and does not send it back to the Work PC.
+func (s *macScreenSocket) copyScreenshot(ctx context.Context, client *screenview.LiveClient) {
+	if client == nil {
+		s.failFor("copy_screenshot", errors.New("the screen is not connected"))
+		return
+	}
+	frame, _, _ := client.Snapshot()
+	if frame == nil {
+		s.failFor("copy_screenshot", errors.New("there is no screen image to copy yet"))
+		return
+	}
+	var encoded bytes.Buffer
+	if err := png.Encode(&encoded, frame); err != nil {
+		s.failFor("copy_screenshot", err)
+		return
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	data := &clipdata.Data{Items: []clipdata.Item{{Format: clipdata.PNG, Data: encoded.Bytes()}}}
+	if err := pasteboard.put(callCtx, data); err != nil {
+		s.failFor("copy_screenshot", err)
+		return
+	}
+	s.queueJSON(map[string]string{"type": "screenshot_copied"})
 }
 
 func (s *macScreenSocket) start(parent context.Context) {

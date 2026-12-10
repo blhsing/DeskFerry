@@ -15,6 +15,9 @@ const (
 	IconButtonSize = 32
 	// iconButtonIcon is the side of the icon inside it.
 	iconButtonIcon = 20
+	// NarrowButtonWidth is the width of a narrow icon button: the arrow
+	// beside a button that opens its menu.
+	NarrowButtonWidth = 16
 	// ToolbarDividerHeight is the height of the line between toolbar groups.
 	ToolbarDividerHeight = 20
 	// toolbarDividerWidth is the divider's width: a one-unit line with Space4
@@ -41,7 +44,9 @@ type IconButton struct {
 	// keyboard is set while the focus came from, or was used with, the
 	// keyboard; only then is the focus ring drawn.
 	keyboard bool
-	clicked  walk.EventPublisher
+	// narrow buttons are NarrowButtonWidth wide.
+	narrow  bool
+	clicked walk.EventPublisher
 }
 
 // NewIconButton creates an icon button. name is its accessible name.
@@ -66,6 +71,9 @@ func NewIconButton(parent walk.Container, icon Icon, name string) (*IconButton, 
 
 func (b *IconButton) applySize() {
 	size := walk.Size{Width: IconButtonSize, Height: IconButtonSize}
+	if b.narrow {
+		size.Width = NarrowButtonWidth
+	}
 	_ = b.SetMinMaxSize(size, size)
 }
 
@@ -393,7 +401,9 @@ type ToolbarButton struct {
 	Name        string
 	ToolTipText string
 	Checked     bool
-	OnClicked   walk.EventHandler
+	// Narrow makes a NarrowButtonWidth wide button, for a menu arrow.
+	Narrow    bool
+	OnClicked walk.EventHandler
 }
 
 // Create implements declarative.Widget.
@@ -410,6 +420,7 @@ func (d ToolbarButton) Create(builder *Builder) error {
 			button.Clicked().Attach(d.OnClicked)
 		}
 		// InitWidget cleared the size limits the declaration does not carry.
+		button.narrow = d.Narrow
 		button.applySize()
 		button.SetChecked(d.Checked)
 		if d.ToolTipText != "" {

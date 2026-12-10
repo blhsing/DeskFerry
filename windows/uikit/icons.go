@@ -86,6 +86,9 @@ var (
 		outline(3.25, 3.75, 8.5, 6.5, 1.5), outline(8.25, 9.75, 8.5, 6.5, 1.5),
 		stroke(5.5, 12.25, 5.5, 16.25), path(false, 3.75, 14.5, 5.5, 16.25, 7.25, 14.5),
 	)
+	// IconChevronDown is a small downward chevron, for the narrow button
+	// that opens a split button's menu.
+	IconChevronDown = newIcon("chevron-down", path(false, 6.75, 8.5, 10, 11.75, 13.25, 8.5))
 )
 
 // Icons lists the shared icon set.
@@ -93,6 +96,6 @@ func Icons() []Icon {
 	return []Icon{
 		IconPlay, IconStop, IconPointer, IconKeyboard, IconClipboardSync, IconClipboardSyncOff,
 		IconSpeaker, IconSpeakerOff, IconMicrophone, IconMicrophoneOff, IconFullScreen, IconFullScreenExit, IconCamera,
-		IconSplit, IconMonitors, IconPrivacyOff, IconPrivacy,
+		IconSplit, IconMonitors, IconPrivacyOff, IconPrivacy, IconChevronDown,
 	}
 }

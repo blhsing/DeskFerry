@@ -179,6 +179,17 @@ button:focus-visible, .btn:focus-visible, summary:focus-visible, input:focus-vis
   display: grid; gap: 8px; white-space: normal;
   background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow-pop);
 }
+.pop-end { left: auto; right: 0; }
+.shot-pop { width: 200px; padding: 6px; gap: 2px; }
+.tbtn.narrow { padding-left: 2px; padding-right: 2px; min-width: 20px; }
+.pick {
+  display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px; border: 0; border-radius: 8px;
+  font: 400 13px/18px var(--font); color: var(--text); background: transparent; text-align: left; cursor: pointer;
+}
+.pick::before { content: ""; width: 14px; flex: none; text-align: center; color: var(--primary); }
+.pick[aria-checked="true"]::before { content: "\2713"; }
+.pick:hover { background: var(--surface-subtle); }
+.pick:focus-visible { outline: none; box-shadow: var(--focus); }
 .pop h2 { margin: 0; font-size: 13px; font-weight: 600; color: var(--text); }
 .pop h2:not(:first-child) { margin-top: 8px; }
 .pop .help { margin: 0; font-size: 12px; line-height: 1.45; color: var(--text-muted); }

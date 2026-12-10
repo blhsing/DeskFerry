@@ -670,6 +670,7 @@ type floatingBar struct {
 	live, control, cad, clipSync, sound, mic, fullscreen *uikit.IconButton
 	privacy                                              *uikit.IconButton
 	monitors                                             *uikit.IconButton
+	camera, cameraMenu                                   *uikit.IconButton
 	// dragging moves the bar: where the pointer and the bar were when the
 	// grip was pressed.
 	dragging   bool
@@ -767,7 +768,10 @@ func (v *screenViewer) openBar(owner *monitorView) {
 			tool(&bar.privacy, uikit.IconPrivacyOff, "Privacy screen", "", v.togglePrivacy),
 			uikit.ToolbarDivider{},
 			tool(&bar.monitors, uikit.IconMonitors, "Monitors", toolbarTip("Monitors", "Choose what each of this PC's monitors shows in full screen.", ""), v.showMonitorDialog),
-			tool(nil, uikit.IconCamera, "Save PNG", toolbarTip("Save PNG", "Save the current screen as a PNG image.", ""), v.savePNG),
+			tool(&bar.camera, uikit.IconCamera, "Save screenshot as PNG", "", v.takeScreenshot),
+			uikit.ToolbarButton{AssignTo: &bar.cameraMenu, Icon: uikit.IconChevronDown, Name: "Where screenshots go", Narrow: true,
+				ToolTipText: toolbarTip("Where screenshots go", "Copy them to the clipboard, or save them as PNG files.", ""),
+				OnClicked:   func() { v.showScreenshotMenu(bar.cameraMenu) }},
 			tool(&bar.fullscreen, uikit.IconFullScreenExit, "Exit full screen", "", v.toggleFullscreen),
 		},
 	}
@@ -789,7 +793,7 @@ func (v *screenViewer) openBar(owner *monitorView) {
 	}
 	scale := func(value int) int { return value * dpi / 96 }
 	buttons := 11
-	width := scale(20 + buttons*(uikit.ButtonHeight+uikit.Space4) + 3*(1+uikit.Space4) + uikit.Space4 + uikit.Space8 + 8)
+	width := scale(20 + buttons*(uikit.ButtonHeight+uikit.Space4) + uikit.NarrowButtonWidth + uikit.Space4 + 3*(1+uikit.Space4) + uikit.Space4 + uikit.Space8 + 8)
 	height := scale(uikit.ButtonHeight + 2*uikit.Space4 + 2)
 	monitor := owner.mw.BoundsPixels()
 	x, y := barPosition(walk.Rectangle{X: monitor.X, Y: monitor.Y, Width: monitor.Width, Height: monitor.Height}, width, scale(12))
@@ -808,6 +812,7 @@ func (v *screenViewer) openBar(owner *monitorView) {
 	}
 	bar.mw.Show()
 	v.updateControlButtons()
+	v.showCameraTips()
 }
 
 // gripDots returns two columns of five square dots centred in bounds, 2

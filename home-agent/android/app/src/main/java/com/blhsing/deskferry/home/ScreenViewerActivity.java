@@ -420,9 +420,15 @@ public class ScreenViewerActivity extends Activity {
         fullscreenButton = ui.iconButton(R.drawable.ic_df_fullscreen, "Full screen", false);
         fullscreenButton.setOnClickListener(v -> toggleFullscreen());
         header.addView(fullscreenButton, ui.fixed(40, 40, 4));
-        ImageButton save = ui.iconButton(R.drawable.ic_df_save, "Save PNG", false);
-        save.setOnClickListener(v -> savePNG());
-        header.addView(save, ui.fixed(40, 40, 0));
+        // The camera takes a screenshot where the arrow beside it last chose: the clipboard
+        // or a PNG file in Pictures/DeskFerry, remembered per destination.
+        cameraButton = ui.iconButton(R.drawable.ic_df_save, "Save screenshot as PNG", false);
+        cameraButton.setOnClickListener(v -> takeScreenshot());
+        header.addView(cameraButton, ui.fixed(40, 40, 0));
+        ImageButton cameraMenu = ui.iconButton(R.drawable.ic_df_chevron_down, "Where screenshots go", false);
+        cameraMenu.setOnClickListener(this::showScreenshotMenu);
+        header.addView(cameraMenu, ui.fixed(24, 40, 0));
+        showScreenshotChoice();
         bar.addView(header, ui.matchWrap(10));
 
         LinearLayout controls = ui.horizontal();
@@ -3479,6 +3485,81 @@ public class ScreenViewerActivity extends Activity {
         if (fullscreenButton != null) {
             fullscreenButton.setImageResource(fullscreen ? R.drawable.ic_df_fullscreen_exit : R.drawable.ic_df_fullscreen);
             fullscreenButton.setContentDescription(fullscreen ? "Exit full screen" : "Full screen");
+        }
+    }
+
+    static final String TOGGLE_SCREENSHOT_TO_CLIPBOARD = "screenshot_to_clipboard";
+    private ImageButton cameraButton;
+
+    private boolean screenshotToClipboard() {
+        return savedToggle(TOGGLE_SCREENSHOT_TO_CLIPBOARD);
+    }
+
+    /** Main thread: the camera button; a screenshot where screenshots go. */
+    private void takeScreenshot() {
+        if (screenshotToClipboard()) copyScreenshot(); else savePNG();
+    }
+
+    private void showScreenshotChoice() {
+        if (cameraButton == null) return;
+        cameraButton.setContentDescription(screenshotToClipboard() ? "Copy screenshot" : "Save screenshot as PNG");
+    }
+
+    /** Main thread: chooses where screenshots go; choosing also takes one there. */
+    private void showScreenshotMenu(View anchor) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        boolean toClipboard = screenshotToClipboard();
+        menu.getMenu().add(0, 1, 0, "Copy to clipboard").setCheckable(true).setChecked(toClipboard);
+        menu.getMenu().add(0, 2, 1, "Save as PNG").setCheckable(true).setChecked(!toClipboard);
+        menu.getMenu().setGroupCheckable(0, true, true);
+        menu.setOnMenuItemClickListener(item -> {
+            saveToggle(TOGGLE_SCREENSHOT_TO_CLIPBOARD, item.getItemId() == 1);
+            showScreenshotChoice();
+            takeScreenshot();
+            return true;
+        });
+        menu.show();
+    }
+
+    /**
+     * Main thread: puts the Work PC's current screen on the Android clipboard as a PNG image.
+     * It is noted as the clipboard's current copy, so clipboard sync does not send it back to
+     * the Work PC.
+     */
+    private void copyScreenshot() {
+        if (current == null) {
+            Toast.makeText(this, "Wait for the screen to appear before copying.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Bitmap bitmap = current.copy(Bitmap.Config.ARGB_8888, false);
+        if (bitmap == null) {
+            Toast.makeText(this, "Could not copy the screenshot.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        File root = ClipboardFileProvider.root(this);
+        try {
+            if (!root.exists() && !root.mkdirs()) throw new IOException("could not create the clipboard folder");
+            File[] old = root.listFiles((dir, name) -> name.startsWith("screenshot-"));
+            if (old != null) for (File file : old) file.delete();
+            File file = new File(root, "screenshot-" + System.currentTimeMillis() + ".png");
+            try (OutputStream stream = new FileOutputStream(file)) {
+                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)) throw new IOException("PNG encoding failed");
+            }
+            ArrayList<ClipData.Item> items = new ArrayList<>();
+            items.add(new ClipData.Item(ClipboardFileProvider.uriFor(this, file)));
+            LinkedHashSet<String> mimes = new LinkedHashSet<>();
+            mimes.add(ClipboardAssembly.PNG);
+            ClipData clip = buildClip(null, null, items, mimes, false);
+            ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (clipboard == null) throw new IOException("this device has no clipboard");
+            clipboard.setPrimaryClip(clip);
+            lastClipDigest = clipDigest(clip);
+            // Android 13 and later show their own preview of what was copied.
+            if (Build.VERSION.SDK_INT < 33) Toast.makeText(this, "Screenshot copied to the clipboard.", Toast.LENGTH_SHORT).show();
+        } catch (Exception ex) {
+            Toast.makeText(this, "Could not copy the screenshot: " + ex.getMessage(), Toast.LENGTH_LONG).show();
+        } finally {
+            bitmap.recycle();
         }
     }
 

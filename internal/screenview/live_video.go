@@ -236,10 +236,18 @@ func (s *liveServer) encodeVideo(grid *tileGrid, reference *image.RGBA, now time
 		s.videoFailed(err)
 		return nil
 	}
+	// The viewer repaints the whole rectangle from the decoded picture, so
+	// every tile it touches is now lossy, still or not; marking only the
+	// changed ones left still areas under the stream blurry for good once
+	// the stream ended. Lossy tiles are refined losslessly once still.
 	for index, dirty := range grid.dirty {
-		if dirty && grid.tileRect(index).In(s.video.rect) {
+		tile := grid.tileRect(index)
+		if !tile.Overlaps(s.video.rect) {
+			continue
+		}
+		grid.lossy[index] = true
+		if dirty && tile.In(s.video.rect) {
 			grid.dirty[index] = false
-			grid.lossy[index] = true
 		}
 	}
 	if len(data) == 0 {

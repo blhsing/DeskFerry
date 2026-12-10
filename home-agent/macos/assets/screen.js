@@ -579,11 +579,30 @@ function initViewer() {
   // restoreToggles puts back this destination's sound and clipboard sync
   // when the destination becomes known, and control, the privacy screen and
   // the microphone when each session goes live.
+  // Screenshots go to the clipboard or to PNG files, as chosen with the
+  // arrow beside the camera, per destination.
+  function screenshotToClipboard() { return loadToggles().screenshot_to_clipboard === true; }
+
+  function showScreenshotChoice() {
+    const toClipboard = screenshotToClipboard();
+    $('saveLabel').textContent = toClipboard ? 'Copy' : 'Save PNG';
+    $('save').title = toClipboard ? 'Copy the current screen to the clipboard as an image' : 'Save the current screen as a PNG image';
+    $('save').setAttribute('aria-label', toClipboard ? 'Copy screenshot' : 'Save screenshot as PNG');
+    $('shotToClip').setAttribute('aria-checked', toClipboard ? 'true' : 'false');
+    $('shotToPng').setAttribute('aria-checked', toClipboard ? 'false' : 'true');
+  }
+
+  function copyScreenshot() {
+    if (!hasFrame) { notice('There is no screen image to copy yet.', 'warning'); return; }
+    if (!send({ type: 'copy_screenshot' })) notice('Not connected to DeskFerry Home.', 'warning');
+  }
+
   function restoreToggles(previous) {
     if (!state || !state.destination) return;
     const toggles = loadToggles();
     if (togglesFor !== state.destination) {
       togglesFor = state.destination;
+      showScreenshotChoice();
       if (typeof toggles.sound === 'boolean' && toggles.sound !== soundWant && soundSupported) applySound(toggles.sound);
       if (typeof toggles.clipboard_sync === 'boolean' && toggles.clipboard_sync !== clipSync) {
         clipSync = toggles.clipboard_sync;
@@ -625,6 +644,7 @@ function initViewer() {
       case 'cursor': onCursor(message); break;
       case 'clipboard_progress': showClipStatus(String(message.text || ''), ''); break;
       case 'clipboard_copied': onClipboardCopied(message); break;
+      case 'screenshot_copied': notice('Screenshot copied to the clipboard.', 'success'); break;
       case 'error': onError(message); break;
     }
   }
@@ -667,6 +687,10 @@ function initViewer() {
 
   function onError(message) {
     const raw = String(message.error || '');
+    if (message.for === 'copy_screenshot') {
+      notice('Could not copy the screenshot: ' + friendlyError(raw), 'danger');
+      return;
+    }
     if (message.for === 'privacy') {
       saveToggle('privacy', !!(state && state.privacy === true));
       notice('Could not change the privacy screen: ' + friendlyError(raw), 'danger');
@@ -1923,7 +1947,20 @@ function initViewer() {
   $('fitBtn').addEventListener('click', () => setZoom(0));
   $('refreshBtn').addEventListener('click', () => { if (!liveNow()) notice('Start the live view to refresh the screen.', 'warning'); else requestRefresh(); });
   $('fullBtn').addEventListener('click', toggleFullscreen);
-  $('save').addEventListener('click', event => { if (!hasFrame) { event.preventDefault(); notice('There is no screen image to save yet.', 'warning'); } });
+  $('save').addEventListener('click', event => {
+    if (screenshotToClipboard()) { event.preventDefault(); copyScreenshot(); return; }
+    if (!hasFrame) { event.preventDefault(); notice('There is no screen image to save yet.', 'warning'); }
+  });
+  // Choosing where screenshots go remembers it and takes one there at once.
+  function chooseScreenshotTarget(toClipboard) {
+    saveToggle('screenshot_to_clipboard', toClipboard);
+    $('shotMenu').open = false;
+    showScreenshotChoice();
+    $('save').click();
+  }
+  $('shotToClip').addEventListener('click', () => chooseScreenshotTarget(true));
+  $('shotToPng').addEventListener('click', () => chooseScreenshotTarget(false));
+  document.addEventListener('click', event => { if ($('shotMenu').open && !$('shotMenu').contains(event.target)) $('shotMenu').open = false; });
 
   // After a mouse click on a toolbar button, keys go back to the Work PC.
   $('toolbar').addEventListener('click', event => {

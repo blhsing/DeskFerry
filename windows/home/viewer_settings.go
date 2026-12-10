@@ -43,6 +43,9 @@ type viewerToggles struct {
 	Privacy       *bool `json:"privacy,omitempty"`
 	Fullscreen    *bool `json:"fullscreen,omitempty"`
 	Split         *bool `json:"split,omitempty"`
+	// ScreenshotToClipboard: the camera copies to the clipboard instead of
+	// saving a PNG file.
+	ScreenshotToClipboard *bool `json:"screenshot_to_clipboard,omitempty"`
 	// Zoom is the zoom factor; 0 is Auto Fit.
 	Zoom *float64 `json:"zoom,omitempty"`
 }

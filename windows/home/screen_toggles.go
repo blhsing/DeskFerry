@@ -16,8 +16,11 @@ type viewerToggleState struct {
 	// layoutRestored: split view or full screen was put back once for this
 	// viewer; later sessions (reconnects) keep what the person has now.
 	layoutRestored bool
-	// restoringZoom keeps the restored zoom from being saved again.
+	// restoringZoom keeps the restored zoom from being saved again; ready
+	// is set once the window's own setup (filling in the zoom box) is done,
+	// so only the person's changes are saved.
 	restoringZoom bool
+	ready         bool
 	zoomTimer     *time.Timer
 }
 
@@ -42,7 +45,7 @@ func (v *screenViewer) saveLayoutToggles() {
 func (v *screenViewer) saveZoomSoon(value float64) {
 	v.toggles.mu.Lock()
 	defer v.toggles.mu.Unlock()
-	if v.toggles.restoringZoom {
+	if v.toggles.restoringZoom || !v.toggles.ready {
 		return
 	}
 	if v.toggles.zoomTimer != nil {
@@ -56,6 +59,11 @@ func (v *screenViewer) saveZoomSoon(value float64) {
 // restoreWindowToggles puts back the choices that need no session: sound
 // and zoom.
 func (v *screenViewer) restoreWindowToggles() {
+	defer func() {
+		v.toggles.mu.Lock()
+		v.toggles.ready = true
+		v.toggles.mu.Unlock()
+	}()
 	toggles := loadViewerToggles(v.cfg.SelectedDestination)
 	v.audio.mu.Lock()
 	v.audio.soundOff = !toggles.on(toggles.Sound, true)

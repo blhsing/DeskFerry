@@ -52,12 +52,17 @@ type screenViewer struct {
 	privacyShown  atomic.Bool
 	fullButton    *uikit.IconButton
 	// toggles keeps the saved toggles' restore state (screen_toggles.go).
-	toggles    viewerToggleState
-	audio      viewerAudio
-	clip       viewerClipboard
-	zoomBox    *walk.ComboBox
-	minFPSBox  *walk.ComboBox
-	qualityBox *walk.ComboBox
+	toggles viewerToggleState
+	// titleButtons are the minimize, maximize and close buttons.
+	titleButtons   [3]win.HWND
+	maximizeButton *uikit.CaptionButton
+	// cameraButton takes a screenshot; cameraMenu chooses where it goes.
+	cameraButton, cameraMenu *uikit.IconButton
+	audio                    viewerAudio
+	clip                     viewerClipboard
+	zoomBox                  *walk.ComboBox
+	minFPSBox                *walk.ComboBox
+	qualityBox               *walk.ComboBox
 	// displayBox shares every monitor of the Work PC or one; displayIDs
 	// are its items' display IDs and displayKey the list they came from.
 	displayBox *walk.ComboBox
@@ -297,6 +302,8 @@ func (v *screenViewer) createWindow(title string) error {
 		return HSpacer{Size: uikit.Space4, MinSize: Size{Width: uikit.Space4}, MaxSize: Size{Width: uikit.Space4}}
 	}
 	var statsWidget *walk.CustomWidget
+	var titleStrip *walk.Composite
+	var minimizeButton, maximizeButton, closeButton *uikit.CaptionButton
 	window := MainWindow{
 		AssignTo:   &v.mw,
 		Title:      title,
@@ -307,75 +314,89 @@ func (v *screenViewer) createWindow(title string) error {
 		Size:       Size{Width: 1100, Height: 760},
 		Layout:     VBox{MarginsZero: true, Spacing: 0},
 		Children: []Widget{
+			// The controls are the window's title bar (InstallTitleBar): its
+			// empty parts drag the window, and it ends with the window buttons.
 			Composite{
+				AssignTo:   &titleStrip,
 				Background: SolidColorBrush{Color: uikit.ColorDarkSurface},
-				Layout:     HBox{Margins: Margins{Left: uikit.Space12, Top: uikit.Space4, Right: uikit.Space12, Bottom: uikit.Space4}, Spacing: uikit.Space4},
+				Layout:     HBox{MarginsZero: true, Spacing: 0},
 				Children: []Widget{
-					uikit.AppMark{Size: 20},
-					// Session.
-					uikit.ToolbarDivider{},
-					tool(&v.liveButton, uikit.IconStop, "Stop", "", v.toggleLive),
-					// Control and input.
-					uikit.ToolbarDivider{},
-					tool(&v.control, uikit.IconPointer, "Take control", "", v.toggleControl),
-					tool(&v.cadButton, uikit.IconKeyboard, "Send Ctrl+Alt+Del", "", v.sendSAS),
-					tool(&v.clipSync, uikit.IconClipboardSync, "Sync clipboard", "", v.toggleClipboardSync),
-					// Media.
-					uikit.ToolbarDivider{},
-					tool(&v.soundButton, uikit.IconSpeaker, "Sound", "", v.toggleSound),
-					tool(&v.micButton, uikit.IconMicrophoneOff, "Microphone", "", v.toggleMic),
-					tool(&v.privacyButton, uikit.IconPrivacyOff, "Privacy screen", "", v.togglePrivacy),
-					// View.
-					uikit.ToolbarDivider{},
-					toolbarLabel("Zoom"),
-					ComboBox{
-						AssignTo:              &v.zoomBox,
-						Editable:              true,
-						Model:                 zoomChoices,
-						CurrentIndex:          0,
-						Alignment:             AlignHNearVCenter,
-						ToolTipText:           "Zoom: Auto Fit, or 10% to 1600%. The mouse wheel also zooms while you are not in control.",
-						OnCurrentIndexChanged: v.applyZoomSelection,
-						OnEditingFinished:     v.applyZoomSelection,
+					Composite{
+						Background: SolidColorBrush{Color: uikit.ColorDarkSurface},
+						Layout:     HBox{Margins: Margins{Left: uikit.Space12, Top: uikit.Space4, Right: uikit.Space12, Bottom: uikit.Space4}, Spacing: uikit.Space4},
+						Children: []Widget{
+							uikit.AppMark{Size: 20},
+							// Session.
+							uikit.ToolbarDivider{},
+							tool(&v.liveButton, uikit.IconStop, "Stop", "", v.toggleLive),
+							// Control and input.
+							uikit.ToolbarDivider{},
+							tool(&v.control, uikit.IconPointer, "Take control", "", v.toggleControl),
+							tool(&v.cadButton, uikit.IconKeyboard, "Send Ctrl+Alt+Del", "", v.sendSAS),
+							tool(&v.clipSync, uikit.IconClipboardSync, "Sync clipboard", "", v.toggleClipboardSync),
+							// Media.
+							uikit.ToolbarDivider{},
+							tool(&v.soundButton, uikit.IconSpeaker, "Sound", "", v.toggleSound),
+							tool(&v.micButton, uikit.IconMicrophoneOff, "Microphone", "", v.toggleMic),
+							tool(&v.privacyButton, uikit.IconPrivacyOff, "Privacy screen", "", v.togglePrivacy),
+							// View.
+							uikit.ToolbarDivider{},
+							toolbarLabel("Zoom"),
+							ComboBox{
+								AssignTo:              &v.zoomBox,
+								Editable:              true,
+								Model:                 zoomChoices,
+								CurrentIndex:          0,
+								Alignment:             AlignHNearVCenter,
+								ToolTipText:           "Zoom: Auto Fit, or 10% to 1600%. The mouse wheel also zooms while you are not in control.",
+								OnCurrentIndexChanged: v.applyZoomSelection,
+								OnEditingFinished:     v.applyZoomSelection,
+							},
+							gap(),
+							toolbarLabel("Display"),
+							ComboBox{
+								AssignTo:              &v.displayBox,
+								Model:                 []string{displayAllLabel},
+								Enabled:               false,
+								Alignment:             AlignHNearVCenter,
+								ToolTipText:           "Which of the Work PC's monitors to show: all of them, arranged as in its display settings, or one",
+								OnCurrentIndexChanged: v.applyDisplaySelection,
+							},
+							gap(),
+							toolbarLabel("Min fps"),
+							ComboBox{
+								AssignTo:              &v.minFPSBox,
+								Editable:              true,
+								Model:                 minFPSChoices,
+								Alignment:             AlignHNearVCenter,
+								ToolTipText:           "Lowest frame rate before the Work PC compresses changing areas; 0 sends everything losslessly",
+								OnCurrentIndexChanged: v.applyMinFPSSelection,
+								OnEditingFinished:     v.applyMinFPSSelection,
+							},
+							gap(),
+							toolbarLabel("Sound"),
+							ComboBox{
+								AssignTo:              &v.qualityBox,
+								Editable:              true,
+								Model:                 soundQualityChoices(),
+								Alignment:             AlignHNearVCenter,
+								ToolTipText:           "Sound quality: Adaptive follows the connection, from lossless down to AAC 32k mono; any other choice keeps that quality",
+								OnCurrentIndexChanged: v.applySoundQuality,
+								OnEditingFinished:     v.applySoundQuality,
+							},
+							gap(),
+							tool(&v.splitButton, uikit.IconSplit, "Split monitors", "", v.toggleSplit),
+							tool(nil, uikit.IconMonitors, "Monitors", toolbarTip("Monitors", "Choose what each of this PC's monitors shows in full screen.", ""), v.showMonitorDialog),
+							tool(&v.fullButton, uikit.IconFullScreen, "Full screen", "", v.toggleFullscreen),
+							tool(&v.cameraButton, uikit.IconCamera, "Save screenshot as PNG", "", v.takeScreenshot),
+							uikit.ToolbarButton{AssignTo: &v.cameraMenu, Icon: uikit.IconChevronDown, Name: "Where screenshots go", Narrow: true,
+								ToolTipText: toolbarTip("Where screenshots go", "Copy them to the clipboard, or save them as PNG files.", ""),
+								OnClicked:   func() { v.showScreenshotMenu(v.cameraMenu) }},
+							// Always some room to drag the window by.
+							HSpacer{MinSize: Size{Width: 48}},
+						},
 					},
-					gap(),
-					toolbarLabel("Display"),
-					ComboBox{
-						AssignTo:              &v.displayBox,
-						Model:                 []string{displayAllLabel},
-						Enabled:               false,
-						Alignment:             AlignHNearVCenter,
-						ToolTipText:           "Which of the Work PC's monitors to show: all of them, arranged as in its display settings, or one",
-						OnCurrentIndexChanged: v.applyDisplaySelection,
-					},
-					gap(),
-					toolbarLabel("Min fps"),
-					ComboBox{
-						AssignTo:              &v.minFPSBox,
-						Editable:              true,
-						Model:                 minFPSChoices,
-						Alignment:             AlignHNearVCenter,
-						ToolTipText:           "Lowest frame rate before the Work PC compresses changing areas; 0 sends everything losslessly",
-						OnCurrentIndexChanged: v.applyMinFPSSelection,
-						OnEditingFinished:     v.applyMinFPSSelection,
-					},
-					gap(),
-					toolbarLabel("Sound"),
-					ComboBox{
-						AssignTo:              &v.qualityBox,
-						Editable:              true,
-						Model:                 soundQualityChoices(),
-						Alignment:             AlignHNearVCenter,
-						ToolTipText:           "Sound quality: Adaptive follows the connection, from lossless down to AAC 32k mono; any other choice keeps that quality",
-						OnCurrentIndexChanged: v.applySoundQuality,
-						OnEditingFinished:     v.applySoundQuality,
-					},
-					gap(),
-					tool(&v.splitButton, uikit.IconSplit, "Split monitors", "", v.toggleSplit),
-					tool(nil, uikit.IconMonitors, "Monitors", toolbarTip("Monitors", "Choose what each of this PC's monitors shows in full screen.", ""), v.showMonitorDialog),
-					tool(&v.fullButton, uikit.IconFullScreen, "Full screen", "", v.toggleFullscreen),
-					tool(nil, uikit.IconCamera, "Save PNG", toolbarTip("Save PNG", "Save the current screen as a PNG image.", ""), v.savePNG),
-					HSpacer{},
+					uikit.CaptionButtons{Minimize: &minimizeButton, Maximize: &maximizeButton, Close: &closeButton},
 				},
 			},
 			ScrollView{
@@ -421,6 +442,9 @@ func (v *screenViewer) createWindow(title string) error {
 		return err
 	}
 	v.stats = &statsLine{widget: statsWidget}
+	uikit.InstallTitleBar(v.mw, titleStrip, minimizeButton, maximizeButton, closeButton)
+	v.titleButtons = [3]win.HWND{minimizeButton.Handle(), maximizeButton.Handle(), closeButton.Handle()}
+	v.maximizeButton = maximizeButton
 	uikit.ResizeWindow(v.mw, 1100, 760)
 	// The drop-downs are exactly as wide as their widest value; the extra
 	// texts are the widest ones the viewer itself writes into them.
@@ -445,6 +469,7 @@ func (v *screenViewer) createWindow(title string) error {
 	v.minFPS = loadViewerMinFPS(v.cfg.SelectedDestination)
 	v.showMinFPS()
 	v.restoreWindowToggles()
+	v.showCameraTips()
 	v.updateControlButtons()
 	go v.inputSender()
 	v.mw.Closing().Attach(func(_ *bool, _ walk.CloseReason) {
@@ -769,13 +794,10 @@ func (s *statsLine) paint(canvas *walk.Canvas) error {
 	if s.text == "" {
 		return nil
 	}
-	caption := uikit.CaptionFont()
-	font, err := walk.NewFont(caption.Family, caption.PointSize, 0)
-	if err != nil {
-		return err
-	}
-	defer font.Dispose()
-	return canvas.DrawTextPixels(s.text, font, uikit.ColorDarkTextMuted, bounds, walk.TextRight|walk.TextVCenter|walk.TextSingleLine|walk.TextEndEllipsis)
+	// The shared caption font, never disposed: disposing it deleted the
+	// font of every caption label and the status line, which Windows then
+	// drew in its bold system font, too big for their boxes.
+	return canvas.DrawTextPixels(s.text, uikit.WalkFont(uikit.CaptionFont()), uikit.ColorDarkTextMuted, bounds, walk.TextRight|walk.TextVCenter|walk.TextSingleLine|walk.TextEndEllipsis)
 }
 
 // onFrame copies the dirty rectangles into the GDI buffer.

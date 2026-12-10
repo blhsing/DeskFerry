@@ -112,7 +112,14 @@
       <button type="button" id="splitBtn" title="Show each of the Work PC's monitors in a window of its own" aria-label="Split monitors" aria-pressed="false" disabled><svg class="ico" aria-hidden="true"><use href="#i-split"/></svg></button>
       <button type="button" id="monitorsBtn" title="Choose what each of this Mac's screens shows in full screen" aria-label="Monitors"><svg class="ico" aria-hidden="true"><use href="#i-monitors"/></svg></button>
       <button type="button" id="fullBtn" title="Full screen" aria-label="Full screen" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-full"/></svg></button>
-      <a id="save" class="btn" href="api/screen/frame.png" download="DeskFerry-Screenshot.png" title="Save the current frame as PNG" aria-label="Save PNG"><svg class="ico" aria-hidden="true"><use href="#i-save"/></svg><span class="lbl opt">Save PNG</span></a>
+      <a id="save" class="btn" href="api/screen/frame.png" download="DeskFerry-Screenshot.png" title="Save the current screen as a PNG image" aria-label="Save screenshot as PNG"><svg class="ico" aria-hidden="true"><use href="#i-save"/></svg><span class="lbl opt" id="saveLabel">Save PNG</span></a>
+      <details class="menu" id="shotMenu">
+        <summary class="tbtn icon-only narrow" aria-label="Where screenshots go" title="Where screenshots go: the clipboard or PNG files"><svg class="ico chev" aria-hidden="true"><use href="#i-chev"/></svg></summary>
+        <div class="pop pop-end shot-pop" role="menu" aria-label="Where screenshots go">
+          <button type="button" class="pick" role="menuitemradio" id="shotToClip" aria-checked="false">Copy to clipboard</button>
+          <button type="button" class="pick" role="menuitemradio" id="shotToPng" aria-checked="true">Save as PNG</button>
+        </div>
+      </details>
     </div>
 
     <span class="chip warning" id="statusChip" role="status"><span id="statusWord">Connecting</span></span>

@@ -1,5 +1,13 @@
 # Release Notes
 
+## 0.23.3 - 2026-12-10
+
+- Make the Windows Screen Viewer's controls its title bar, as browsers do with their tabs. The window has no caption: drag it by any empty part of the control strip, double-click there to maximize, and use the new minimize, maximize and close buttons at the strip's right end. Resizing from every edge, snapping, the window menu and (on Windows 11) the maximize button's snap layouts keep working. This saves the height of a title bar.
+- Choose where screenshots go. An arrow beside the camera button in the Windows, macOS and Android viewers chooses **Copy to clipboard** or **Save as PNG**, remembered per destination; choosing also takes a screenshot there. A copied screenshot is the viewer's own copy, so Sync clipboard does not send it back to the Work PC.
+- Fix toolbar labels and the status line turning bold and cut off in the Windows viewer. The frame-rate line disposed the caption font every time it was drawn, about once a second, which deleted the font the labels and status line were using; Windows then drew them in its larger bold default font.
+- Fix areas staying blurry after video. When the Work PC streams a moving area as H.264, the viewer repaints the whole streamed rectangle, but only the tiles that had changed were marked as lossy, so still parts inside it were never re-sent losslessly and stayed blurry until they changed. Every tile the stream repaints is now refined once the area is still.
+- Remember only your own zoom choice: opening the viewer no longer saves Auto Fit as the destination's zoom.
+
 ## 0.23.2 - 2026-12-10
 
 - Remember the Screen Viewer's toggles per destination. The Windows, macOS and Android viewers keep Sound, Sync clipboard, Take control, Microphone, Privacy screen and Full screen as you last set them (Windows also Split monitors and the zoom) and put them back when you next open the viewer: sound and clipboard sync at once, then control, the privacy screen and the microphone when the session is live. Only your own clicks change them; the Work PC ending control or the privacy screen leaves them as they were, and a choice the Work PC does not allow is skipped. Sync clipboard was one setting for every destination; that choice is each destination's starting value. The macOS viewer cannot put back Full screen, which browsers allow only after a click or key press.

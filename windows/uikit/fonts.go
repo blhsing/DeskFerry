@@ -126,6 +126,11 @@ var (
 	walkFonts   = map[string]*walk.Font{}
 )
 
+// WalkFont returns the walk font for font, created once and shared, for
+// custom painting. Never dispose it: walk shares one font object per family
+// and size with every control using it, and disposing it deletes their font.
+func WalkFont(font Font) *walk.Font { return walkFont(font) }
+
 // walkFont creates (once) a walk font for custom painting.
 func walkFont(font Font) *walk.Font {
 	key := font.Family + "|" + strconv.FormatBool(font.Bold) + "|" + strconv.Itoa(font.PointSize)
