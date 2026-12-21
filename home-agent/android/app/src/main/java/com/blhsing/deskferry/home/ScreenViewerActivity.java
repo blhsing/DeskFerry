@@ -178,6 +178,11 @@ public class ScreenViewerActivity extends Activity {
     private android.widget.Button soundQualityButton;
     /** Display: every monitor of the Work PC (the default) or one; hidden with one monitor. */
     private android.widget.Button displayButton;
+    /** The remembered display still to share once the session is live and lists it. */
+    private String pendingDisplay;
+    private float pendingZoomPercent;
+    private boolean zoomSavePending;
+    private final Runnable saveZoomTask = this::savePendingZoom;
     private JSONArray displays = new JSONArray();
     private String sharedDisplay = "all";
     private boolean displaysCapable;
@@ -331,6 +336,10 @@ public class ScreenViewerActivity extends Activity {
 
     @Override
     protected void onPause() {
+        if (zoomSavePending) {
+            mainHandler.removeCallbacks(saveZoomTask);
+            savePendingZoom();
+        }
         releaseAllInput();
         super.onPause();
     }
@@ -499,6 +508,9 @@ public class ScreenViewerActivity extends Activity {
                 if (updatingZoomControls || imageView == null || position == 9) return;
                 float[] values = new float[]{0, 50, 75, 100, 125, 150, 200, 300, 400};
                 if (position == 0) imageView.setAutoFit(); else imageView.setZoomPercent(values[position]);
+                mainHandler.removeCallbacks(saveZoomTask);
+                zoomSavePending = false;
+                HomePrefs.saveViewerZoom(ScreenViewerActivity.this, destinationName(), values[position]);
             }
             @Override public void onNothingSelected(AdapterView<?> parent) { }
         });
@@ -578,6 +590,7 @@ public class ScreenViewerActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         extraKeysScroll.setVisibility(View.GONE);
         root.addView(extraKeysScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        restoreZoom();
 
         // The window decor (and its insets controller) exists only after setContentView.
         setContentView(root);
@@ -753,13 +766,42 @@ public class ScreenViewerActivity extends Activity {
             float value = Float.parseFloat(text);
             if (value < 10 || value > 1600) throw new NumberFormatException();
             imageView.setZoomPercent(value);
+            mainHandler.removeCallbacks(saveZoomTask);
+            zoomSavePending = false;
+            HomePrefs.saveViewerZoom(this, destinationName(), value);
             zoomInput.clearFocus();
         } catch (NumberFormatException ex) {
             Toast.makeText(this, "Zoom must be from 10% through 1600%.", Toast.LENGTH_SHORT).show();
         }
     }
 
+    /** Main thread: puts back this destination's remembered zoom; 0 is Auto Fit. */
+    private void restoreZoom() {
+        float zoom = HomePrefs.loadViewerZoom(this, destinationName());
+        if (zoom == 0f) {
+            showZoomValue(0f, true, false);
+            return;
+        }
+        if (imageView != null) imageView.setZoomPercent(zoom);
+        if (zoomInput != null) {
+            zoomInput.setText(zoom == Math.round(zoom)
+                    ? String.valueOf(Math.round(zoom))
+                    : String.format(Locale.US, "%.1f", zoom));
+        }
+        showZoomValue(zoom, false, false);
+    }
+
+    private void savePendingZoom() {
+        if (!zoomSavePending) return;
+        zoomSavePending = false;
+        HomePrefs.saveViewerZoom(this, destinationName(), pendingZoomPercent);
+    }
+
     private void showZoomValue(float percent, boolean autoFit) {
+        showZoomValue(percent, autoFit, false);
+    }
+
+    private void showZoomValue(float percent, boolean autoFit, boolean userInitiated) {
         runOnUiThread(() -> {
             if (zoomValue == null || zoomPreset == null) return;
             zoomValue.setText(autoFit ? "Auto Fit" : String.format(Locale.US, "%.1f%%", percent));
@@ -767,6 +809,12 @@ public class ScreenViewerActivity extends Activity {
             updatingZoomControls = true;
             zoomPreset.setSelection(position);
             updatingZoomControls = false;
+            if (userInitiated && !autoFit) {
+                pendingZoomPercent = percent;
+                zoomSavePending = true;
+                mainHandler.removeCallbacks(saveZoomTask);
+                mainHandler.postDelayed(saveZoomTask, 500);
+            }
         });
     }
 
@@ -963,6 +1011,7 @@ public class ScreenViewerActivity extends Activity {
         audioNotice = null;
         clipboardNotice = null;
         pendingReplies.clear();
+        pendingDisplay = null;
         mainHandler.removeCallbacks(pingTask);
         mainHandler.removeCallbacks(statsTask);
         if (controlActive || keyboardMode) setKeyboardMode(false);
@@ -1654,6 +1703,7 @@ public class ScreenViewerActivity extends Activity {
             }
         }
         restoreSessionToggles();
+        applyPendingDisplay();
         startStats();
         mainHandler.removeCallbacks(pingTask);
         mainHandler.postDelayed(pingTask, PING_INTERVAL_MS);
@@ -1798,11 +1848,16 @@ public class ScreenViewerActivity extends Activity {
         } else if ("status".equals(type)) {
             controlAllowed = message.optBoolean("control_allowed", controlAllowed);
             boolean active = message.optBoolean("control_active", controlActive);
+            boolean wasActive = controlActive;
             if (controlActive && !active && keyboardMode) setKeyboardMode(false);
             // The Work PC ends the microphone with control.
             if (!active) stopMic(false);
             if (active && !controlActive) noteClipboardBaseline();
             controlActive = active;
+            if (active && !wasActive) {
+                restoreMic();
+                restoreKeyboard();
+            }
             locked = message.optBoolean("locked", false);
             desktop = message.optString("desktop", "");
             viewers = message.optInt("viewers", 0);
@@ -1933,6 +1988,7 @@ public class ScreenViewerActivity extends Activity {
     static final String TOGGLE_MICROPHONE = "microphone";
     static final String TOGGLE_PRIVACY = "privacy";
     static final String TOGGLE_FULLSCREEN = "fullscreen";
+    static final String TOGGLE_KEYBOARD = "keyboard";
 
     /** Remembers one of your own toggle choices for this destination. */
     private void saveToggle(String name, boolean on) {
@@ -1996,7 +2052,10 @@ public class ScreenViewerActivity extends Activity {
                         stopMic(false);
                     }
                     if (save) saveToggle(TOGGLE_CONTROL, controlActive);
-                    if (controlActive && !wasActive) restoreMic();
+                    if (controlActive && !wasActive) {
+                        restoreMic();
+                        restoreKeyboard();
+                    }
                     Toast.makeText(this, controlActive
                             ? "You are in control. Tap to click, long-press to right-click, two fingers to scroll."
                             : "Control returned to the Work PC.", Toast.LENGTH_SHORT).show();
@@ -2180,25 +2239,57 @@ public class ScreenViewerActivity extends Activity {
 
     // ---- Displays and the text cursor ---------------------------------------------------
 
-    /** Main thread: a live session started; shows its monitors and shares the remembered one. */
+    /** Main thread: control was just taken; reopens the keyboard if you left it on. */
+    private void restoreKeyboard() {
+        if (!savedToggle(TOGGLE_KEYBOARD) || keyboardMode || !controlActive) return;
+        setKeyboardMode(true);
+    }
+
+    /**
+     * Main thread: a live session is starting; shows its monitors and remembers which one
+     * to share. The hello arrives before the session is marked live, so the remembered
+     * display is applied from onLiveStarted (or when a later status lists it), not here.
+     */
     private void onDisplaysStarted(boolean canDisplays, boolean canCaret, JSONArray list, String shared) {
         displaysCapable = canDisplays;
         caretCapable = canCaret;
         displays = new JSONArray();
         sharedDisplay = "all";
-        showDisplays(list == null ? new JSONArray() : list, shared);
         String wanted = loadDisplay();
-        if (canDisplays && !wanted.equalsIgnoreCase(shared) && displayKnown(wanted)) sendDisplay(wanted);
+        pendingDisplay = canDisplays && wanted != null && !wanted.isEmpty()
+                && !wanted.equalsIgnoreCase(shared) ? wanted : null;
+        showDisplays(list == null ? new JSONArray() : list, shared);
         if (keyboardMode) followCaretSoon(300);
+    }
+
+    static boolean shouldSendDisplay(boolean capable, boolean live, String wanted, String shared, boolean known) {
+        return capable && live && known && wanted != null && !wanted.isEmpty()
+                && !wanted.equalsIgnoreCase(shared);
+    }
+
+    /** Main thread: shares the remembered display once the session can take the command. */
+    private void applyPendingDisplay() {
+        if (pendingDisplay == null) return;
+        if (pendingDisplay.equalsIgnoreCase(sharedDisplay)) {
+            pendingDisplay = null;
+            return;
+        }
+        if (!shouldSendDisplay(displaysCapable, phase == Phase.LIVE, pendingDisplay, sharedDisplay,
+                displayKnown(pendingDisplay))) return;
+        String wanted = pendingDisplay;
+        pendingDisplay = null;
+        sendDisplay(wanted);
     }
 
     /** Main thread: updates the Display button from the Work PC's monitors. */
     private void showDisplays(JSONArray list, String shared) {
         displays = list;
         sharedDisplay = shared == null || shared.isEmpty() ? "all" : shared;
-        if (displayButton == null) return;
-        displayButton.setVisibility(displaysCapable && list.length() > 1 ? View.VISIBLE : View.GONE);
-        displayButton.setText(displayShortName(sharedDisplay));
+        if (displayButton != null) {
+            displayButton.setVisibility(displaysCapable && list.length() > 1 ? View.VISIBLE : View.GONE);
+            displayButton.setText(displayShortName(sharedDisplay));
+        }
+        applyPendingDisplay();
     }
 
     private boolean displayKnown(String id) {
@@ -2245,6 +2336,7 @@ public class ScreenViewerActivity extends Activity {
                 .setTitle("Display")
                 .setSingleChoiceItems(labels, checked, (dialog, which) -> {
                     dialog.dismiss();
+                    pendingDisplay = null;
                     saveDisplay(ids[which]);
                     sendDisplay(ids[which]);
                 })
@@ -2266,7 +2358,12 @@ public class ScreenViewerActivity extends Activity {
 
     /** Main thread: sends {"cmd":"display","display":id}. */
     private void sendDisplay(String id) {
-        if (!displaysCapable || phase != Phase.LIVE) return;
+        if (!displaysCapable) return;
+        if (phase != Phase.LIVE) {
+            // Chosen while still connecting: share it once the session is live.
+            pendingDisplay = id;
+            return;
+        }
         Session from = session;
         try {
             sendCommand(new JSONObject().put("cmd", "display").put("display", id), (ok, result, error) -> {
@@ -3210,6 +3307,7 @@ public class ScreenViewerActivity extends Activity {
     private void toggleKeyboard() {
         if (!keyboardMode && !requireControl()) return;
         setKeyboardMode(!keyboardMode);
+        saveToggle(TOGGLE_KEYBOARD, keyboardMode);
     }
 
     private void setKeyboardMode(boolean enabled) {
@@ -3642,7 +3740,7 @@ public class ScreenViewerActivity extends Activity {
 
     /** Zoomable framebuffer view with the remote cursor overlay and remote-control gestures. */
     static final class ZoomImageView extends ImageView {
-        interface ZoomListener { void onZoomChanged(float percent, boolean autoFit); }
+        interface ZoomListener { void onZoomChanged(float percent, boolean autoFit, boolean userInitiated); }
 
         interface RemoteInput {
             boolean controlling();
@@ -3726,7 +3824,7 @@ public class ScreenViewerActivity extends Activity {
                     requestedScale = next;
                     clampTranslation();
                     setImageMatrix(transform);
-                    notifyZoom();
+                    notifyZoom(true);
                     return true;
                 }
             });
@@ -4074,7 +4172,11 @@ public class ScreenViewerActivity extends Activity {
         }
 
         private void notifyZoom() {
-            if (zoomListener != null) zoomListener.onZoomChanged(scale * 100f, requestedScale == 0);
+            notifyZoom(false);
+        }
+
+        private void notifyZoom(boolean userInitiated) {
+            if (zoomListener != null) zoomListener.onZoomChanged(scale * 100f, requestedScale == 0, userInitiated);
         }
 
         private static float clampScale(float value) {

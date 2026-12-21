@@ -107,9 +107,9 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         maybeRequestNotificationPermission();
-        if (savedInstanceState != null) {
-            selectedTab = savedInstanceState.getInt(STATE_TAB, TAB_HOME);
-        }
+        selectedTab = savedInstanceState != null
+                ? savedInstanceState.getInt(STATE_TAB, TAB_HOME)
+                : HomePrefs.loadSelectedTab(this);
         buildUi();
         loadPreferences();
         renderState(TunnelService.snapshot());
@@ -136,6 +136,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        autosaveSettings();
         unregisterReceiver(stateReceiver);
         super.onPause();
     }
@@ -216,7 +217,9 @@ public class MainActivity extends Activity {
         if (index < TAB_HOME || index > TAB_ACTIVITY) {
             index = TAB_HOME;
         }
+        if (index != selectedTab) autosaveSettings();
         selectedTab = index;
+        HomePrefs.saveSelectedTab(this, index);
         View focused = getCurrentFocus();
         if (focused != null && tabPages[index] != null && !isDescendant(tabPages[index], focused)) {
             focused.clearFocus();
@@ -514,8 +517,7 @@ public class MainActivity extends Activity {
             if (!destinations.isEmpty()) {
                 HomePrefs.setRoomCredential(destinations.get(selectedDestination), "", "");
                 roomPasswordField.setText("");
-                HomePrefs.saveDestinations(this, destinations, selectedDestination,
-                        parsePortOrDefault(localPortField.getText().toString()));
+                autosaveSettings();
                 Toast.makeText(this, "Saved room credential cleared.", Toast.LENGTH_SHORT).show();
             }
         });
@@ -667,14 +669,73 @@ public class MainActivity extends Activity {
         destinationDeleteButton.setEnabled(relayRowsEnabled && destinations.size() > 1);
     }
 
+    /**
+     * Folds the destination fields as shown into the selected destination. A room left
+     * blank or relay rows that do not parse yet keep their stored values, so a half-typed
+     * edit cannot destroy the saved setting; a typed room password is stored as its
+     * derived credential and the field cleared, as when the tunnel starts.
+     */
     private void commitSelectedDestination() {
-        if (!destinations.isEmpty() && selectedDestination >= 0 && selectedDestination < destinations.size()) {
-            HomePrefs.Destination destination = destinations.get(selectedDestination);
-            String room = roomNameField.getText().toString().trim();
-            if (!destination.room.equalsIgnoreCase(room)) HomePrefs.setRoomCredential(destination, "", "");
-            destination.relayBases = RelayUrls.joinRelayUrls(relayUrls);
-            destination.room = room;
+        if (destinations.isEmpty() || selectedDestination < 0 || selectedDestination >= destinations.size()) return;
+        HomePrefs.Destination destination = destinations.get(selectedDestination);
+        String room = roomNameField.getText().toString().trim();
+        if (room.isEmpty()) room = destination.room;
+        if (!destination.room.equalsIgnoreCase(room)) HomePrefs.setRoomCredential(destination, "", "");
+        List<String> bases = null;
+        try {
+            bases = RelayUrls.normalizeRelayBaseUrls(RelayUrls.joinRelayUrls(relayUrls));
+        } catch (Exception ignored) {
         }
+        if (bases != null && !bases.isEmpty()) destination.relayBases = RelayUrls.joinRelayUrls(bases);
+        destination.room = room;
+        String password = roomPasswordField.getText().toString();
+        if (!password.isEmpty()) {
+            try {
+                List<String> credentialBases = bases != null && !bases.isEmpty() ? bases
+                        : RelayUrls.normalizeRelayBaseUrls(destination.relayBases);
+                String relayUrl = RelayUrls.joinRelayUrls(RelayUrls.relayRoomUrls(credentialBases, room));
+                HomePrefs.setRoomCredential(destination, RelayUrls.primaryRelayUrl(relayUrl), password);
+                roomPasswordField.setText("");
+            } catch (Exception ignored) {
+                // The relay rows do not parse yet; the typed password stays for a later save.
+            }
+        }
+    }
+
+    /**
+     * Persists every setting as currently shown, so leaving the app, switching tabs or
+     * destinations, or editing the relay list never loses an edit. Values that do not
+     * parse yet keep their stored value. While the tunnel runs the fields are locked
+     * and its saved configuration is left alone.
+     */
+    private void autosaveSettings() {
+        if (destinations.isEmpty() || roomNameField == null || TunnelService.snapshot().running) return;
+        commitSelectedDestination();
+        int port;
+        try {
+            port = parsePort(localPortField.getText().toString());
+        } catch (Exception ignored) {
+            port = HomePrefs.loadLocalPort(this);
+        }
+        int smbPort;
+        try {
+            smbPort = parseSMBPort(localSMBPortField.getText().toString());
+        } catch (Exception ignored) {
+            smbPort = HomePrefs.loadLocalSMBPort(this);
+        }
+        String proxy;
+        try {
+            proxy = ProxySettings.normalize(proxyField.getText().toString());
+        } catch (Exception ignored) {
+            proxy = HomePrefs.loadProxy(this);
+        }
+        int logRetentionDays;
+        try {
+            logRetentionDays = parseLogRetentionDays(logRetentionDaysField.getText().toString());
+        } catch (Exception ignored) {
+            logRetentionDays = HomePrefs.loadLogRetentionDays(this);
+        }
+        HomePrefs.saveDestinations(this, destinations, selectedDestination, port, proxy, logRetentionDays, smbPort);
     }
 
     private void selectDestination(int index) {
@@ -690,8 +751,7 @@ public class MainActivity extends Activity {
         } catch (URISyntaxException ex) {
             setRelayUrls(RelayUrls.DEFAULT_RELAY_BASE_URLS);
         }
-        HomePrefs.saveDestinations(this, destinations, selectedDestination,
-                parsePortOrDefault(localPortField.getText().toString()));
+        autosaveSettings();
     }
 
     private void promptAddDestination() {
@@ -704,8 +764,7 @@ public class MainActivity extends Activity {
             roomNameField.setText(RelayUrls.DEFAULT_ROOM);
             setRelayUrls(RelayUrls.DEFAULT_RELAY_BASE_URLS);
             refreshDestinationSpinner();
-            HomePrefs.saveDestinations(this, destinations, selectedDestination,
-                    parsePortOrDefault(localPortField.getText().toString()));
+            autosaveSettings();
         });
     }
 
@@ -714,10 +773,12 @@ public class MainActivity extends Activity {
             return;
         }
         promptDestinationName("Rename destination", destinations.get(selectedDestination).name, name -> {
-            destinations.get(selectedDestination).name = uniqueDestinationName(name, selectedDestination);
+            String oldName = destinations.get(selectedDestination).name;
+            String newName = uniqueDestinationName(name, selectedDestination);
+            destinations.get(selectedDestination).name = newName;
+            HomePrefs.renameDestinationViewerSettings(this, oldName, newName);
             refreshDestinationSpinner();
-            HomePrefs.saveDestinations(this, destinations, selectedDestination,
-                    parsePortOrDefault(localPortField.getText().toString()));
+            autosaveSettings();
         });
     }
 
@@ -773,7 +834,9 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "Keep at least one destination.", Toast.LENGTH_SHORT).show();
             return;
         }
+        String deletedName = destinations.get(selectedDestination).name;
         destinations.remove(selectedDestination);
+        HomePrefs.deleteDestinationViewerSettings(this, deletedName);
         selectedDestination = Math.min(selectedDestination, destinations.size() - 1);
         roomPasswordField.setText("");
         roomNameField.setText(destinations.get(selectedDestination).room);
@@ -783,8 +846,7 @@ public class MainActivity extends Activity {
             setRelayUrls(RelayUrls.DEFAULT_RELAY_BASE_URLS);
         }
         refreshDestinationSpinner();
-        HomePrefs.saveDestinations(this, destinations, selectedDestination,
-                parsePortOrDefault(localPortField.getText().toString()));
+        autosaveSettings();
     }
 
     private String uniqueDestinationName(String requested, int ignoredIndex) {
@@ -1145,6 +1207,7 @@ public class MainActivity extends Activity {
             relayUrls.add(relayUrl);
             relayUrlAddField.setText("");
             renderRelayRows();
+            autosaveSettings();
         } catch (URISyntaxException ex) {
             Toast.makeText(this, ex.getMessage(), Toast.LENGTH_LONG).show();
         }
@@ -1218,7 +1281,7 @@ public class MainActivity extends Activity {
         TextView role = rowIndex == 0
                 ? ui.badge(Ui.Tone.INFO, "Primary")
                 : ui.badge(Ui.Tone.NEUTRAL, "Fallback");
-        role.setTextSize(11);
+        role.setTextSize(12);
         role.setPadding(dp(6), dp(2), dp(6), dp(2));
         row.addView(role, ui.fixed(-1, -1, 0));
 
@@ -1264,6 +1327,7 @@ public class MainActivity extends Activity {
             if (rowIndex >= 0 && rowIndex < relayUrls.size()) {
                 relayUrls.remove(rowIndex);
                 renderRelayRows();
+                autosaveSettings();
             }
         });
         row.addView(delete, ui.fixed(32, 40, 0));
@@ -1311,6 +1375,7 @@ public class MainActivity extends Activity {
         }
         relayUrls.add(to, value);
         renderRelayRows();
+        autosaveSettings();
     }
 
     private void setRelayRowsEnabled(boolean enabled) {

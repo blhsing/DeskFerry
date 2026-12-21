@@ -1,5 +1,10 @@
 # Release Notes
 
+## 0.23.4 - 2026-12-21
+
+- Fix the Android Screen Viewer's **Display** choice resetting to All monitors on the next launch. The remembered display was sent before the session was marked live, so it was silently dropped; it is now applied once the session is live (and when a later status lists the monitor). The Android viewer also remembers the zoom (preset, custom or pinch) and the keyboard toggle per destination, reopening the keyboard once control is back.
+- Persist all Android settings as they are changed: destination, room, room password, relay services and their order, local RDP/SMB ports, proxy and log retention are saved when you leave the app, switch tabs or destinations, or edit the relay list, instead of only when the tunnel starts or the Screen Viewer opens. The selected tab is remembered across launches, and renaming or deleting a destination moves or forgets its Screen Viewer choices.
+
 ## 0.23.3 - 2026-12-10
 
 - Make the Windows Screen Viewer's controls its title bar, as browsers do with their tabs. The window has no caption: drag it by any empty part of the control strip, double-click there to maximize, and use the new minimize, maximize and close buttons at the strip's right end. Resizing from every edge, snapping, the window menu and (on Windows 11) the maximize button's snap layouts keep working. This saves the height of a title bar.

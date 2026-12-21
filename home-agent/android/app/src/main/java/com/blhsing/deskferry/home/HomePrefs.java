@@ -21,6 +21,9 @@ final class HomePrefs {
     static final String PREF_SELECTED_DESTINATION = "selected_destination";
     /** The screen viewer syncs the clipboard both ways while in control; on by default. */
     static final String PREF_CLIPBOARD_SYNC = "clipboard_sync";
+    static final String PREF_SELECTED_TAB = "selected_tab";
+    /** Older screen viewer choices (display and Min fps) live in this file. */
+    static final String SCREEN_VIEWER_PREFS = "screen_viewer";
     static final int DEFAULT_LOCAL_PORT = 3389;
 	static final int DEFAULT_LOCAL_SMB_PORT = 1445;
     static final int DEFAULT_LOG_RETENTION_DAYS = 7;
@@ -58,13 +61,109 @@ final class HomePrefs {
     }
 
     static String audioQualityKey(String destination) {
-        return "audio_quality:" + (destination == null ? "" : destination.trim().toLowerCase(java.util.Locale.ROOT));
+        return "audio_quality:" + destinationKey(destination);
+    }
+
+    /** The screen viewer's zoom for a destination, in percent; 0 is Auto Fit. */
+    static float loadViewerZoom(Context context, String destination) {
+        return sanitizeViewerZoom(prefs(context).getFloat(viewerZoomKey(destination), 0f));
+    }
+
+    static void saveViewerZoom(Context context, String destination, float percent) {
+        prefs(context).edit().putFloat(viewerZoomKey(destination), sanitizeViewerZoom(percent)).apply();
+    }
+
+    static String viewerZoomKey(String destination) {
+        return "zoom:" + destinationKey(destination);
+    }
+
+    static float sanitizeViewerZoom(float percent) {
+        return percent == 0f || (percent >= 10f && percent <= 1600f) ? percent : 0f;
+    }
+
+    static int loadSelectedTab(Context context) {
+        return sanitizeSelectedTab(prefs(context).getInt(PREF_SELECTED_TAB, 0));
+    }
+
+    static void saveSelectedTab(Context context, int tab) {
+        prefs(context).edit().putInt(PREF_SELECTED_TAB, sanitizeSelectedTab(tab)).apply();
+    }
+
+    static int sanitizeSelectedTab(int tab) {
+        return tab >= 0 && tab <= 2 ? tab : 0;
+    }
+
+    private static String destinationKey(String destination) {
+        return destination == null ? "" : destination.trim().toLowerCase(java.util.Locale.ROOT);
+    }
+
+    /** Moves a renamed destination's screen viewer choices to its new name. */
+    static void renameDestinationViewerSettings(Context context, String oldName, String newName) {
+        if (destinationKey(oldName).equals(destinationKey(newName))) return;
+        for (String file : new String[]{PREFS, SCREEN_VIEWER_PREFS}) {
+            SharedPreferences preferences = context.getSharedPreferences(file, Context.MODE_PRIVATE);
+            SharedPreferences.Editor editor = preferences.edit();
+            boolean changed = false;
+            for (java.util.Map.Entry<String, ?> entry : preferences.getAll().entrySet()) {
+                String renamed = renamedViewerSettingKey(entry.getKey(), oldName, newName);
+                if (renamed == null) continue;
+                editor.remove(entry.getKey());
+                Object value = entry.getValue();
+                if (value instanceof Boolean) editor.putBoolean(renamed, (Boolean) value);
+                else if (value instanceof String) editor.putString(renamed, (String) value);
+                else if (value instanceof Float) editor.putFloat(renamed, (Float) value);
+                else if (value instanceof Integer) editor.putInt(renamed, (Integer) value);
+                else if (value instanceof Long) editor.putLong(renamed, (Long) value);
+                changed = true;
+            }
+            if (changed) editor.apply();
+        }
+    }
+
+    /** Forgets a deleted destination's screen viewer choices. */
+    static void deleteDestinationViewerSettings(Context context, String name) {
+        for (String file : new String[]{PREFS, SCREEN_VIEWER_PREFS}) {
+            SharedPreferences preferences = context.getSharedPreferences(file, Context.MODE_PRIVATE);
+            SharedPreferences.Editor editor = preferences.edit();
+            boolean changed = false;
+            for (String key : preferences.getAll().keySet()) {
+                if (renamedViewerSettingKey(key, name, name) != null) {
+                    editor.remove(key);
+                    changed = true;
+                }
+            }
+            if (changed) editor.apply();
+        }
+    }
+
+    /**
+     * The key a per-destination screen viewer choice moves to when its
+     * destination is renamed, or null when the key is not such a choice for
+     * {@code oldName}. Passing the same name twice tests membership.
+     */
+    static String renamedViewerSettingKey(String key, String oldName, String newName) {
+        if (key == null) return null;
+        String oldKey = destinationKey(oldName);
+        String newKey = destinationKey(newName);
+        String togglePrefix = "viewer_toggle:";
+        if (key.startsWith(togglePrefix)) {
+            String rest = key.substring(togglePrefix.length());
+            int separator = rest.indexOf(':');
+            if (separator < 0 || !rest.substring(separator + 1).equals(oldKey)) return null;
+            return togglePrefix + rest.substring(0, separator + 1) + newKey;
+        }
+        for (String prefix : new String[]{"audio_quality:", "zoom:", "display:", "min_fps:"}) {
+            if (key.startsWith(prefix)) {
+                return key.substring(prefix.length()).equals(oldKey) ? prefix + newKey : null;
+            }
+        }
+        return null;
     }
 
     /**
      * A screen viewer toggle for a destination ("sound", "clipboard_sync", "control",
-     * "microphone", "privacy", "fullscreen"), as the person last chose it; fallback when
-     * they never did.
+     * "microphone", "privacy", "fullscreen", "keyboard", "screenshot_to_clipboard"),
+     * as the person last chose it; fallback when they never did.
      */
     static boolean loadViewerToggle(Context context, String destination, String name, boolean fallback) {
         return prefs(context).getBoolean(viewerToggleKey(destination, name), fallback);

@@ -3,6 +3,8 @@ package com.blhsing.deskferry.home;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 public class ScreenViewerActivityTest {
     @Test
@@ -11,6 +13,20 @@ public class ScreenViewerActivityTest {
         for (int attempt = 0; attempt < want.length; attempt++) {
             assertEquals(want[attempt], ScreenViewerActivity.screenReconnectDelayMs(attempt));
         }
+    }
+
+    @Test
+    public void rememberedDisplayWaitsUntilSessionIsLive() {
+        // The hello arrives before the session is marked live: the remembered
+        // display must not be sent (and dropped) then, only once live.
+        assertFalse(ScreenViewerActivity.shouldSendDisplay(true, false, "display-1", "all", true));
+        assertTrue(ScreenViewerActivity.shouldSendDisplay(true, true, "display-1", "all", true));
+        assertFalse(ScreenViewerActivity.shouldSendDisplay(true, true, "all", "all", true));
+        assertFalse(ScreenViewerActivity.shouldSendDisplay(true, true, "display-1", "display-1", true));
+        assertFalse(ScreenViewerActivity.shouldSendDisplay(true, true, "display-9", "all", false));
+        assertFalse(ScreenViewerActivity.shouldSendDisplay(false, true, "display-1", "all", true));
+        assertFalse(ScreenViewerActivity.shouldSendDisplay(true, true, "", "all", true));
+        assertFalse(ScreenViewerActivity.shouldSendDisplay(true, true, null, "all", true));
     }
 
     @Test
