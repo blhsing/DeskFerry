@@ -584,17 +584,64 @@ func acquireNamedInstanceMutex(name string) (windows.Handle, bool, error) {
 	return handle, false, nil
 }
 
+// isHomeWindowTitle reports whether title belongs to the Home control
+// panel. The title carries the running version ("DeskFerry 0.24.1"), so a
+// newer copy launched after an upgrade must not look for its own version:
+// the instance already running is the older one it needs to wake. Other
+// DeskFerry windows, such as "DeskFerry Screen Viewer - Work", are not the
+// panel and must not match.
+func isHomeWindowTitle(title string) bool {
+	if title == "DeskFerry" {
+		return true
+	}
+	version, ok := strings.CutPrefix(title, "DeskFerry ")
+	if !ok || version == "" {
+		return false
+	}
+	dots := 0
+	for i := 0; i < len(version); i++ {
+		switch {
+		case version[i] >= '0' && version[i] <= '9':
+		case version[i] == '.' && i > 0 && i < len(version)-1 && version[i-1] != '.':
+			dots++
+		default:
+			return false
+		}
+	}
+	return dots > 0
+}
+
+var (
+	procHomeEnumWindows    = windows.NewLazySystemDLL("user32.dll").NewProc("EnumWindows")
+	procHomeGetWindowTextW = windows.NewLazySystemDLL("user32.dll").NewProc("GetWindowTextW")
+)
+
+func homeWindowTitle(window win.HWND) string {
+	buf := make([]uint16, 256)
+	length, _, _ := procHomeGetWindowTextW.Call(uintptr(window), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if length == 0 {
+		return ""
+	}
+	return windows.UTF16ToString(buf[:length])
+}
+
 func activateExistingHomeWindow() {
-	title, err := windows.UTF16PtrFromString(appTitle())
-	if err != nil {
+	var found win.HWND
+	// This runs only in the second instance, which exits right after, so a
+	// fresh callback here cannot accumulate against the per-process limit.
+	callback := syscall.NewCallback(func(window, _ uintptr) uintptr {
+		if isHomeWindowTitle(homeWindowTitle(win.HWND(window))) {
+			found = win.HWND(window)
+			return 0
+		}
+		return 1
+	})
+	procHomeEnumWindows.Call(callback, 0)
+	if found == 0 {
 		return
 	}
-	window := win.FindWindow(nil, title)
-	if window == 0 {
-		return
-	}
-	win.ShowWindow(window, win.SW_RESTORE)
-	win.SetForegroundWindow(window)
+	win.ShowWindow(found, win.SW_RESTORE)
+	win.SetForegroundWindow(found)
 }
 
 // createMainWindow builds the control panel window without starting any

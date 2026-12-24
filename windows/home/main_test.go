@@ -406,6 +406,32 @@ func TestAcquireNamedInstanceMutexRejectsSecondInstance(t *testing.T) {
 	}
 }
 
+func TestIsHomeWindowTitleMatchesAnyVersion(t *testing.T) {
+	for _, title := range []string{
+		"DeskFerry",
+		"DeskFerry 0.24.1",
+		"DeskFerry 0.23.4",
+		"DeskFerry 1.0",
+	} {
+		if !isHomeWindowTitle(title) {
+			t.Errorf("isHomeWindowTitle(%q) = false, want true", title)
+		}
+	}
+	for _, title := range []string{
+		"",
+		"DeskFerry ",
+		"DeskFerry Screen Viewer - Work",
+		"DeskFerry Work Services",
+		"DeskFerry 0.24.1 release notes",
+		"DeskFerry x.y.z",
+		"deskferry 0.24.1",
+	} {
+		if isHomeWindowTitle(title) {
+			t.Errorf("isHomeWindowTitle(%q) = true, want false", title)
+		}
+	}
+}
+
 func TestHiddenCommandSuppressesConsoleWindow(t *testing.T) {
 	cmd := hiddenCommand("cmdkey.exe", "/list")
 	if cmd.SysProcAttr == nil || !cmd.SysProcAttr.HideWindow || cmd.SysProcAttr.CreationFlags&windows.CREATE_NO_WINDOW == 0 {
