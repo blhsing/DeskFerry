@@ -507,6 +507,9 @@ func (v *screenViewer) enterFullscreen() {
 	win.SetForegroundWindow(v.views[0].mw.Handle())
 	win.SetFocus(v.views[0].canvas.Handle())
 	v.updateControlButtons()
+	if v.matchResolutionOn() {
+		v.setMatch(matchTargets(locals, remotes, assignments))
+	}
 }
 
 // reapplyDPI gives every control the fonts and sizes of the window's DPI
@@ -566,6 +569,7 @@ func (v *screenViewer) exitFullscreen() {
 		return
 	}
 	v.mapped = false
+	v.setMatch(nil)
 	v.closeBar()
 	v.closeViews()
 	win.ShowWindow(v.mw.Handle(), win.SW_SHOW)
@@ -605,7 +609,13 @@ func (v *screenViewer) showMonitorDialog() {
 			ComboBox{AssignTo: &boxes[index], Model: labels, CurrentIndex: current},
 		)
 	}
+	intro := "Choose what each of this PC's monitors shows in full screen."
+	if singleDisplayChoice(remotes, loadViewerDisplay(v.cfg.SelectedDestination)) != "" {
+		intro += "\r\nThese choices apply when Display shows all monitors; one Work PC monitor fills the monitor its window is on."
+	}
 	chosen := make([]fullscreenAssignment, len(locals))
+	match := v.matchResolutionOn()
+	var matchBox *walk.CheckBox
 	var dialog *walk.Dialog
 	var ok, cancel *walk.PushButton
 	owner := walk.Form(v.mw)
@@ -621,8 +631,10 @@ func (v *screenViewer) showMonitorDialog() {
 		MinSize:       Size{Width: 420},
 		Layout:        VBox{},
 		Children: []Widget{
-			Label{Text: "Choose what each of this PC's monitors shows in full screen."},
+			Label{Text: intro},
 			Composite{Layout: Grid{Columns: 2, MarginsZero: true}, Children: rows},
+			CheckBox{AssignTo: &matchBox, Checked: match, Text: "Match this PC's resolution"},
+			Label{Text: "While you control the Work PC in full screen, each of its monitors uses the resolution\r\nof the monitor showing it, or the nearest it offers. It goes back when you leave.", TextColor: uikit.ColorTextMuted},
 			Composite{
 				Layout: HBox{MarginsZero: true},
 				Children: []Widget{
@@ -630,6 +642,7 @@ func (v *screenViewer) showMonitorDialog() {
 					// Read the choices before the dialog closes: closing
 					// destroys its lists, which then all read as Nothing.
 					PushButton{AssignTo: &ok, Text: "OK", OnClicked: func() {
+						match = matchBox.Checked()
 						for index, local := range locals {
 							chosen[index].Local = local.ID
 							if choice := boxes[index].CurrentIndex(); choice >= 0 && choice < len(ids) {
@@ -655,6 +668,7 @@ func (v *screenViewer) showMonitorDialog() {
 	if err := saveViewerMonitorMap(v.cfg.SelectedDestination, chosen); err != nil {
 		v.setStatus("Could not save the monitor choices: " + err.Error())
 	}
+	v.saveToggle(func(t *viewerToggles) { t.MatchResolution = boolOf(match) })
 	if v.mapped {
 		// Show the new choice at once.
 		v.exitFullscreen()
@@ -671,6 +685,7 @@ type floatingBar struct {
 	privacy                                              *uikit.IconButton
 	monitors                                             *uikit.IconButton
 	camera, cameraMenu                                   *uikit.IconButton
+	gather                                               *uikit.IconButton
 	// dragging moves the bar: where the pointer and the bar were when the
 	// grip was pressed.
 	dragging   bool
@@ -768,6 +783,7 @@ func (v *screenViewer) openBar(owner *monitorView) {
 			tool(&bar.privacy, uikit.IconPrivacyOff, "Privacy screen", "", v.togglePrivacy),
 			uikit.ToolbarDivider{},
 			tool(&bar.monitors, uikit.IconMonitors, "Monitors", toolbarTip("Monitors", "Choose what each of this PC's monitors shows in full screen.", ""), v.showMonitorDialog),
+			tool(&bar.gather, uikit.IconGather, "Gather windows", "", func() { v.gatherWindows(bar.gather) }),
 			tool(&bar.camera, uikit.IconCamera, "Save screenshot as PNG", "", v.takeScreenshot),
 			uikit.ToolbarButton{AssignTo: &bar.cameraMenu, Icon: uikit.IconChevronDown, Name: "Where screenshots go", Narrow: true,
 				ToolTipText: toolbarTip("Where screenshots go", "Copy them to the clipboard, or save them as PNG files.", ""),
@@ -792,7 +808,7 @@ func (v *screenViewer) openBar(owner *monitorView) {
 		dpi = 96
 	}
 	scale := func(value int) int { return value * dpi / 96 }
-	buttons := 11
+	buttons := 12
 	width := scale(20 + buttons*(uikit.ButtonHeight+uikit.Space4) + uikit.NarrowButtonWidth + uikit.Space4 + 3*(1+uikit.Space4) + uikit.Space4 + uikit.Space8 + 8)
 	height := scale(uikit.ButtonHeight + 2*uikit.Space4 + 2)
 	monitor := owner.mw.BoundsPixels()
@@ -805,11 +821,6 @@ func (v *screenViewer) openBar(owner *monitorView) {
 		}
 	})
 	v.bar = bar
-	if v.singleFullscreen {
-		// The Monitors choices apply to All monitors.
-		bar.monitors.SetEnabled(false)
-		bar.monitors.SetToolTipText("Monitors applies when Display shows all monitors.")
-	}
 	bar.mw.Show()
 	v.updateControlButtons()
 	v.showCameraTips()

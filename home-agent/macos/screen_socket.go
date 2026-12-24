@@ -143,8 +143,10 @@ func (c *macUIController) serveScreenSocket(w http.ResponseWriter, r *http.Reque
 			Video  bool                    `json:"video"`
 			Codecs []string                `json:"codecs"`
 			Tier   string                  `json:"tier"`
-			// Display is a monitor ID or "all", for "display".
+			// Display is a monitor ID, or "all" for "display".
 			Display string `json:"display"`
+			// Targets are the resolutions "match_displays" asks for.
+			Targets []screenview.DisplayTarget `json:"targets"`
 		}
 		if json.Unmarshal(data, &message) != nil {
 			continue
@@ -167,6 +169,15 @@ func (c *macUIController) serveScreenSocket(w http.ResponseWriter, r *http.Reque
 		}
 		if message.Type == "display" {
 			socket.setDisplay(ctx, socket.currentClient(), message.Display)
+			continue
+		}
+		if message.Type == "gather_windows" {
+			go socket.gatherWindows(ctx, socket.currentClient(), message.Display)
+			continue
+		}
+		if message.Type == "match_displays" {
+			targets := message.Targets
+			go socket.matchDisplays(ctx, socket.currentClient(), targets)
 			continue
 		}
 		if message.Type == "min_fps" && message.Value != nil {
@@ -281,6 +292,8 @@ func (s *macScreenSocket) pushState() {
 		state["mic"] = !client.Legacy() && client.HasCapability(screenview.CapabilityMic)
 		state["privacy_available"] = !client.Legacy() && client.HasCapability(screenview.CapabilityPrivacy)
 		state["privacy"] = status.Privacy
+		state["gather_windows"] = !client.Legacy() && client.HasCapability(screenview.CapabilityGatherWindows)
+		state["match_displays"] = !client.Legacy() && client.HasCapability(screenview.CapabilityMatchDisplays)
 		state["audio_tier"] = status.AudioTier
 		state["clipboard_sync"] = !client.Legacy() && client.HasCapability(screenview.CapabilityClipboardSync)
 		state["clipboard_channel"] = !client.Legacy() && client.ClipboardAvailable()
@@ -798,6 +811,41 @@ func (c *macUIController) serveScreenPNG(w http.ResponseWriter) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=DeskFerry-%s.png", time.Now().Format("20060102-150405")))
 	_, _ = w.Write(output.Bytes())
+}
+
+// gatherWindows moves the windows on the Work PC's other monitors to display
+// and tells the page how it went.
+func (s *macScreenSocket) gatherWindows(ctx context.Context, client *screenview.LiveClient, display string) {
+	if client == nil {
+		s.failFor("gather_windows", errors.New("the screen is not connected"))
+		return
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	result, err := client.GatherWindows(callCtx, display)
+	if err != nil {
+		s.failFor("gather_windows", err)
+		return
+	}
+	s.queueJSON(map[string]any{"type": "windows_gathered", "display": result.Display, "moved": result.Moved, "failed": result.Failed})
+}
+
+// matchDisplays asks the Work PC for the resolutions full screen wants, or
+// its own back, and tells the page what each monitor uses now. The page
+// sends one request at a time, so they are answered in order.
+func (s *macScreenSocket) matchDisplays(ctx context.Context, client *screenview.LiveClient, targets []screenview.DisplayTarget) {
+	if client == nil {
+		s.failFor("match_displays", errors.New("the screen is not connected"))
+		return
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	matches, err := client.MatchDisplays(callCtx, targets)
+	if err != nil {
+		s.failFor("match_displays", err)
+		return
+	}
+	s.queueJSON(map[string]any{"type": "displays_matched", "displays": matches})
 }
 
 // setDisplay records the page's Display choice and shares it on the current

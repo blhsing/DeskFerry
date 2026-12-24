@@ -81,6 +81,23 @@
     return map;
   }
 
+  // matchTargets pairs each Work PC monitor shown full screen with the size,
+  // in physical pixels, of the screen showing it. A screen showing several is
+  // left out, and the first one showing a monitor decides.
+  function matchTargets(screens, displays, map, ratio) {
+    const targets = [], taken = new Set();
+    screens.forEach((screen, index) => {
+      let id = map[index];
+      if (id === 'all' && displays && displays.length === 1) id = String(displays[0].id);
+      const display = (displays || []).find(d => String(d.id).toLowerCase() === String(id || '').toLowerCase());
+      const scale = Number(screen.devicePixelRatio) || ratio || 1;
+      if (!display || taken.has(String(display.id))) return;
+      taken.add(String(display.id));
+      targets.push({ display: String(display.id), width: Math.round(screen.width * scale), height: Math.round(screen.height * scale) });
+    });
+    return targets;
+  }
+
   // barStart places a bar barWidth wide at the top centre of an area areaWidth
   // wide, top pixels from its top.
   function barStart(areaWidth, barWidth, top) {
@@ -196,6 +213,7 @@
         open(map[index], 'full', features, first);
         first = false;
       });
+      if (views.size && api.matchResolution()) api.setMatch(matchTargets(screens, displays(), map, win.devicePixelRatio));
       if (!views.size) { mapped = false; api.notice('Allow pop-up windows for DeskFerry to show the Work PC full screen.', 'warning'); restore(); }
       setBodyMode();
     }
@@ -203,6 +221,7 @@
     function exitMapped() {
       if (!mapped) return;
       mapped = false;
+      api.setMatch([]);
       closeViews();
       restore();
       setBodyMode();
@@ -226,7 +245,7 @@
       list.replaceChildren();
       note.textContent = screens.length ? 'Choose what each of this Mac\'s screens shows in full screen.'
         : 'Showing the Work PC on several screens needs Chrome or Edge with permission to manage windows. In this browser, full screen fills the screen this window is on.';
-      $('monitorSave').hidden = !screens.length;
+      $('matchResolution').checked = api.matchResolution();
       const map = resolveScreenMap(screens, displays(), currentView(), savedMap());
       const choices = [['', 'Nothing'], ['all', 'All monitors']].concat(displays().map(d => [String(d.id), 'Work PC ' + d.label]));
       screens.forEach((screen, index) => {
@@ -250,8 +269,11 @@
     }
     function saveDialog() {
       const saved = {};
-      for (const select of $('monitorRows').querySelectorAll('select')) saved[select.dataset.key] = select.value;
-      try { win.localStorage.setItem('deskferry.screen.monitorMap.' + api.destination(), JSON.stringify(saved)); } catch (error) { /* storage unavailable */ }
+      const selects = [...$('monitorRows').querySelectorAll('select')];
+      for (const select of selects) saved[select.dataset.key] = select.value;
+      api.setMatchResolution($('matchResolution').checked);
+      if (plainFull) matchPlain();
+      if (selects.length) try { win.localStorage.setItem('deskferry.screen.monitorMap.' + api.destination(), JSON.stringify(saved)); } catch (error) { /* storage unavailable */ }
       $('monitorDialog').close('save');
       if (mapped) { exitMapped(); toggleFullscreen(); }
     }
@@ -260,9 +282,17 @@
       $('monitorCancel').addEventListener('click', event => { event.preventDefault(); $('monitorDialog').close(); });
     }
 
+    // matchPlain asks for the resolution of the one screen the viewer page
+    // fills.
+    function matchPlain() {
+      api.setMatch(plainFull && api.matchResolution() ? matchTargets([win.screen], displays(), [currentView()], win.devicePixelRatio) : []);
+    }
+
     // The viewer page's own floating bar in full screen.
     function setPlainFullscreen(on) {
+      const changed = plainFull !== on;
       plainFull = on;
+      if (changed) matchPlain();
       doc.body.classList.toggle('fs', on);
       const bar = doc.querySelector('.bar');
       if (on && bar) {
@@ -392,6 +422,8 @@
       makeDraggable(bar, doc.getElementById('floatGrip'), win);
       const place = () => { const start = barStart(win.innerWidth, bar.offsetWidth, 12); bar.style.left = start.x + 'px'; bar.style.top = start.y + 'px'; };
       win.requestAnimationFrame(place);
+      const gather = bar.querySelector('[data-act="gather"]');
+      if (gather) gather.addEventListener('click', () => { const api = viewer(); if (api) api.gatherWindows(id); });
       const act = { control: 'toggleControl', sas: 'sendSAS', clip: 'toggleClipboardSync', sound: 'toggleSound', mic: 'toggleMic', privacy: 'togglePrivacy', monitors: 'showMonitors', exit: 'exitMonitors' };
       for (const [name, method] of Object.entries(act)) {
         const button = bar.querySelector('[data-act="' + name + '"]');
@@ -412,7 +444,7 @@
     win.addEventListener('beforeunload', () => { const api = viewer(); if (api && !win.DeskFerryClosing) api.viewClosed(id); });
   }
 
-  const api = { monitorFrameRect, fitRect, mapToMonitor, screenKey, orderedScreens, defaultScreenMap, resolveScreenMap, barStart, createMonitorManager, initMonitorView };
+  const api = { monitorFrameRect, fitRect, mapToMonitor, screenKey, orderedScreens, defaultScreenMap, resolveScreenMap, matchTargets, barStart, createMonitorManager, initMonitorView };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.DeskFerryMonitors = api;
 })(typeof window !== 'undefined' ? window : this);

@@ -470,6 +470,31 @@ func (c *LiveClient) SetPrivacy(ctx context.Context, enable bool) (bool, error) 
 	return reply.Privacy, nil
 }
 
+// GatherWindows moves the windows on the Work PC's other monitors to
+// display. It needs control and the gather_windows capability.
+func (c *LiveClient) GatherWindows(ctx context.Context, display string) (GatherResult, error) {
+	var result GatherResult
+	raw, err := c.Call(ctx, Command{Cmd: "gather_windows", Display: display})
+	if err != nil {
+		return result, err
+	}
+	return result, json.Unmarshal(raw, &result)
+}
+
+// MatchDisplays asks the Work PC's monitors for resolutions until control or
+// the session ends; no targets gives them their own back. It needs control
+// and the match_displays capability.
+func (c *LiveClient) MatchDisplays(ctx context.Context, targets []DisplayTarget) ([]DisplayMatch, error) {
+	raw, err := c.Call(ctx, Command{Cmd: "match_displays", Targets: targets})
+	if err != nil {
+		return nil, err
+	}
+	var reply struct {
+		Displays []DisplayMatch `json:"displays"`
+	}
+	return reply.Displays, json.Unmarshal(raw, &reply)
+}
+
 // SendMic sends microphone audio: 16-bit little-endian mono PCM at MicRate.
 // It does not wait; audio queued behind a slow link is dropped by the Work
 // PC's jitter buffer rather than delayed.

@@ -145,6 +145,9 @@ type liveServer struct {
 	conn    *recordConn
 	request Request
 	logf    func(string, ...any)
+	// matchMu orders match_displays with the end of control and the session.
+	matchMu    sync.Mutex
+	matchEnded bool
 
 	controlActive atomic.Bool
 	// automating counts app automation scripts running, for the banner.
@@ -274,6 +277,12 @@ func ServeLive(ctx context.Context, rw io.ReadWriter, request Request, opts Live
 	if _, ok := opts.Host.(PrivacyHost); ok && opts.ControlAllowed {
 		hello.Capabilities = append(hello.Capabilities, CapabilityPrivacy)
 	}
+	if _, ok := opts.Host.(GatherHost); ok && opts.ControlAllowed {
+		hello.Capabilities = append(hello.Capabilities, CapabilityGatherWindows)
+	}
+	if _, ok := opts.Host.(DisplayModeHost); ok && opts.ControlAllowed {
+		hello.Capabilities = append(hello.Capabilities, CapabilityMatchDisplays)
+	}
 	if err := WriteFrame(rw, Frame{Type: FrameHello, Live: &hello}, nil); err != nil {
 		return err
 	}
@@ -319,6 +328,8 @@ func ServeLive(ctx context.Context, rw io.ReadWriter, request Request, opts Live
 			}
 		}()
 	}
+	// Matched resolutions never outlive their session.
+	defer server.endMatch("session ended")
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	readErr := make(chan error, 1)
@@ -436,8 +447,10 @@ func (s *liveServer) dispatch(ctx context.Context, command Command) {
 		}
 		s.controlActive.Store(command.Enable)
 		if !command.Enable {
-			// The microphone belongs to control: it ends with it.
+			// The microphone and matched resolutions belong to control: they
+			// end with it.
 			_ = s.setMic(false)
+			go s.endMatch("control released")
 		}
 		s.notifyState(false)
 		s.logf("screen control enabled=%t client=%s name=%q yield_to_human=%t", command.Enable, s.request.Client, s.request.Name, command.YieldToHuman)
@@ -554,6 +567,33 @@ func (s *liveServer) dispatch(ctx context.Context, command Command) {
 			s.pushStatusSoon()
 			s.reply(command.ID, map[string]bool{"privacy": host.Privacy()}, err)
 		}()
+	case "gather_windows":
+		host, ok := s.opts.Host.(GatherHost)
+		if !ok {
+			s.reply(command.ID, nil, commandError("unsupported", "this Work PC cannot gather windows"))
+			return
+		}
+		if !s.controlActive.Load() {
+			s.reply(command.ID, nil, commandError("control_not_enabled", "take control before moving windows"))
+			return
+		}
+		go func() {
+			result, err := host.GatherWindows(command.Display)
+			s.logf("screen gather_windows client=%s name=%q display=%s moved=%d failed=%d err=%v", s.request.Client, s.request.Name, command.Display, result.Moved, result.Failed, err)
+			s.reply(command.ID, result, err)
+		}()
+	case "match_displays":
+		host, ok := s.opts.Host.(DisplayModeHost)
+		if !ok {
+			s.reply(command.ID, nil, commandError("unsupported", "this Work PC cannot change its resolution"))
+			return
+		}
+		go func() {
+			matches, err := s.matchDisplays(host, command.Targets)
+			s.logf("screen match_displays client=%s name=%q targets=%v result=%v err=%v", s.request.Client, s.request.Name, command.Targets, matches, err)
+			s.reply(command.ID, map[string][]DisplayMatch{"displays": matches}, err)
+			s.pushStatusSoon()
+		}()
 	case "app_automation":
 		host, ok := s.opts.Host.(AutomationHost)
 		if !ok {
@@ -615,6 +655,40 @@ func (s *liveServer) dispatch(ctx context.Context, command Command) {
 		go func() { s.reply(command.ID, struct{}{}, s.opts.Host.SAS()) }()
 	default:
 		s.reply(command.ID, nil, commandError("unsupported", "unknown command %q", command.Cmd))
+	}
+}
+
+// matchDisplays changes the monitors' resolutions while control lasts. It
+// checks control under the lock endMatch takes, so a change asked for just
+// before control ended is still undone.
+func (s *liveServer) matchDisplays(host DisplayModeHost, targets []DisplayTarget) ([]DisplayMatch, error) {
+	s.matchMu.Lock()
+	defer s.matchMu.Unlock()
+	if len(targets) == 0 {
+		return []DisplayMatch{}, host.RestoreDisplays()
+	}
+	if s.matchEnded || !s.controlActive.Load() {
+		return nil, commandError("control_not_enabled", "take control before changing the resolution")
+	}
+	return host.MatchDisplays(targets)
+}
+
+// endMatch gives the monitors their own resolutions back when control or
+// the session ends, unless control was taken again meanwhile.
+func (s *liveServer) endMatch(reason string) {
+	host, ok := s.opts.Host.(DisplayModeHost)
+	if !ok {
+		return
+	}
+	s.matchMu.Lock()
+	defer s.matchMu.Unlock()
+	ended := reason == "session ended"
+	s.matchEnded = s.matchEnded || ended
+	if !ended && s.controlActive.Load() {
+		return
+	}
+	if err := host.RestoreDisplays(); err != nil {
+		s.logf("screen match_displays: could not restore the resolution (%s): %v", reason, err)
 	}
 }
 

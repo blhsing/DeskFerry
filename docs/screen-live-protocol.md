@@ -192,6 +192,32 @@ DeskFerry muted, and the Work service (when a helper exits) and each new
 helper unmute what a crashed helper left muted. The lock, sign-in and UAC
 screens run on their own desktop and are not covered.
 
+### Gathering windows and matching resolutions
+
+A Work PC that allows remote control lists `gather_windows` and
+`match_displays`.
+
+`gather_windows` moves every window Alt+Tab would show from the other monitors
+to `display`, back to front so they keep their order. A window that fits keeps
+its size and its relative place in the work area; a larger one shrinks when it
+can be resized, else its top-left corner stays visible. Maximized windows are
+maximized there, minimized ones stay minimized and open there, and borderless
+full-screen windows fill the monitor. Programs rescale themselves for a monitor
+with another scaling, so a window that no longer fits is fitted once more.
+`failed` counts windows that stayed, such as ones not responding.
+
+`match_displays` gives each monitor in `targets` the resolution asked for
+(`match` is `exact`), else the largest it offers of the same shape, within one
+percent, that fits in it and is at least 800x600 (`same_shape`), else leaves it
+as it is (`none`); `failed` carries Windows' reason in `error`. Only modes the
+monitor and its graphics driver offer are used, at the monitor's own refresh
+rate where possible. Every request replaces the one before: monitors it no
+longer names get their own resolution back, and one without `targets` restores
+all. The change is made with `CDS_FULLSCREEN`, so it is never saved as the Work
+PC's setting and Windows takes it back even when the capture helper is killed.
+It also ends with control and with the session, so a viewer asks again after
+taking control. One session at a time can match (`in_use` otherwise).
+
 ### Viewing loops
 
 The hello also carries the Work PC's computer name, `"host":"M50-BEN_HSING"`
@@ -225,6 +251,8 @@ gets exactly one `reply` message.
 | `list_windows` | | `{"windows":[{"id":"0x1A2B","title","app":"claude.exe","pid","rect":[x,y,w,h],"minimized","foreground"},...]}`, front first, as Alt+Tab lists them. Needs `ui_actions` |
 | `activate_window` | `window`: an `id`, an app name (with or without `.exe`), or text in a title | `{"window":{...}}` once it is in front; needs control and `ui_actions` |
 | `close_window` | `window` | `{"window":{...}}`; asks it to close, as its close button does; needs control and `ui_actions` |
+| `gather_windows` | `display` (a monitor `id`) | `{"display","moved","failed"}`: moves the windows on the other monitors to it (below). Needs control and `gather_windows` |
+| `match_displays` | `targets` `[{"display","width","height"},...]`, none to restore | `{"displays":[{"display","width","height","match","error"},...]}`: monitors' resolutions while control lasts (below). Needs control and `match_displays` |
 | `ui_invoke`, `ui_set_value`, `ui_toggle`, `ui_select`, `ui_expand`, `ui_focus` | `element` `{"ref"\|"automation_id","name","role","window"}`; `value` for `ui_set_value`; `state` (`on`/`off`, or `collapse`) | `{"element":{node}}` after the action; needs control and `ui_actions`. Errors: `not_found`, `unsupported` (the element lacks the pattern) |
 | `ui_text` | `element`, `max_nodes` (characters, default and at most 200000) | `{"element":{node},"text":"...","truncated":bool}`: a document's whole text (TextPattern), else its value or name. Needs `ui_actions` |
 | `app_automation` | `script` (Windows PowerShell 5.1), `timeout_ms` (default 60000, at most 600000) | `{"output","errors","exit_code","duration_ms","timed_out","truncated"}`; output and errors are capped at 1 MB each. Needs control and `app_automation` |

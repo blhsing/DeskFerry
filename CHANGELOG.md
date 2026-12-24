@@ -1,5 +1,12 @@
 # Release Notes
 
+## 0.24.0 - 2026-12-24
+
+- Gather windows on the monitor you are viewing. A new **Gather windows** button in the Windows, macOS and Android viewers (and the full-screen bars) moves the windows on the Work PC's other monitors to the one shown, shrinking those that do not fit; maximized and minimized windows stay so. When one picture shows every monitor, it asks which one. It needs control.
+- Match the Work PC's resolution to yours in full screen. With **Match this PC's resolution** on in **Monitors** (Windows and macOS viewers, off by default, remembered per destination), each Work PC monitor shown full screen uses the resolution of the monitor showing it while you are in control. A monitor that does not offer it uses its largest resolution of the same shape, or stays as it is, and the viewer says so. The change is never saved on the Work PC and ends with full screen, control or the session, even if DeskFerry is killed.
+- **Monitors** can now be opened from the full-screen bar when one Work PC monitor is shown.
+- New AI-agent tools `gather_windows` and `match_resolution`. Protocol additions: capabilities and commands `gather_windows` and `match_displays`; older Work PCs show both as unavailable.
+
 ## 0.23.4 - 2026-12-21
 
 - Fix the Android Screen Viewer's **Display** choice resetting to All monitors on the next launch. The remembered display was sent before the session was marked live, so it was silently dropped; it is now applied once the session is live (and when a later status lists the monitor). The Android viewer also remembers the zoom (preset, custom or pinch) and the keyboard toggle per destination, reopening the keyboard once control is back.

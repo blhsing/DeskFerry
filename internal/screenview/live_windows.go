@@ -702,6 +702,12 @@ type liveHost struct {
 	privacyMu   sync.Mutex
 	privacy     privacyScreen
 	privacyStop chan struct{}
+
+	// matched are the monitors whose resolution MatchDisplays changed;
+	// matchLock exists while there are any, so only one session does it.
+	matchMu   sync.Mutex
+	matched   map[string]bool
+	matchLock windows.Handle
 }
 
 // NewLiveHost returns the Windows input and state backend. It starts the

@@ -48,4 +48,12 @@ public class ScreenViewerActivityTest {
         assertEquals("the Work PC did not answer in time.", ScreenViewerActivity.micErrorText("timeout"));
         assertEquals("the Work PC rejected the request.", ScreenViewerActivity.micErrorText(""));
     }
+
+    @Test
+    public void gatherTextSaysHowManyWindowsMoved() {
+        assertEquals("Every window is already on Display 1.", ScreenViewerActivity.gatherText(0, 0, "Display 1"));
+        assertEquals("Moved 1 window to Display 1.", ScreenViewerActivity.gatherText(1, 0, "Display 1"));
+        assertEquals("Moved 4 windows to Display 1; 1 window did not move.", ScreenViewerActivity.gatherText(4, 1, "Display 1"));
+        assertEquals("Could not move 2 windows to Display 1.", ScreenViewerActivity.gatherText(0, 2, "Display 1"));
+    }
 }

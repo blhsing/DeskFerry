@@ -44,6 +44,8 @@ func uiActionToolDefinitions(readOnly, acting map[string]any) []toolDefinition {
 		tool("list_windows", "List windows", "List the Work PC's open windows, front first, as Alt+Tab shows them: id, title, app (program file such as claude.exe), rect in screenshot coordinates, and whether each is minimized or in front."+untrusted, Schema(map[string]any{}), readOnly),
 		tool("activate_window", "Switch to window", "Bring a window to the front, restoring it if minimized: window is an id from list_windows, an app such as \"claude\" or \"excel\", or text in its title. Returns a screenshot.", Schema(map[string]any{"window": map[string]any{"type": "string"}}, "window"), acting),
 		tool("close_window", "Close window", "Ask a window to close, as its close button does; the app may ask to save first. window is an id, an app or title text.", Schema(map[string]any{"window": map[string]any{"type": "string"}}, "window"), acting),
+		tool("gather_windows", "Gather windows", "Move every window on the Work PC's other monitors to one monitor, shrinking those that do not fit: display is an id from list_displays, by default the one chosen with select_display. Returns a screenshot.", Schema(map[string]any{"display": map[string]any{"type": "string"}}), acting),
+		tool("match_resolution", "Change resolution", "Give one of the Work PC's monitors (display, an id from list_displays) a resolution, or the largest of the same shape it offers, until control or the session ends; it is never saved as the Work PC's setting. Without display, width and height every monitor gets its own resolution back. A person at the Work PC sees the change, so use it only when your user asked for it. Returns a screenshot.", Schema(map[string]any{"display": map[string]any{"type": "string"}, "width": map[string]any{"type": "number", "minimum": 640, "maximum": 16384}, "height": map[string]any{"type": "number", "minimum": 480, "maximum": 16384}}), acting),
 		tool("ui_invoke", "Press element", "Press a button, link or menu item (or toggle, select or expand an element that cannot be pressed) through UI Automation, without moving the pointer."+element, elementInput(nil), acting),
 		tool("ui_set_value", "Set element value", "Set a text box, combo box or slider to value directly, replacing its contents."+element, elementInput(map[string]any{"value": map[string]any{"type": "string"}}, "value"), acting),
 		tool("ui_toggle", "Toggle element", "Toggle a check box or toggle button; state \"on\" or \"off\" sets it, otherwise it flips."+element, elementInput(map[string]any{"state": map[string]any{"type": "string", "enum": []string{"on", "off"}}}), acting),
@@ -141,6 +143,82 @@ func (a *Agent) windowCommand(ctx context.Context, action string, args Args) (Re
 		return a.afterInput(ctx, client, fmt.Sprintf("Asked %s %q to close.", result.Window.App, result.Window.Title))
 	}
 	return a.Screenshot(ctx)
+}
+
+func (a *Agent) gatherWindows(ctx context.Context, args Args) (Result, error) {
+	display, err := args.str("display")
+	if err != nil {
+		return Result{}, err
+	}
+	client, err := a.session(ctx)
+	if err != nil {
+		return Result{}, err
+	}
+	if err := needCapability(client, screenview.CapabilityGatherWindows, "gathering windows"); err != nil {
+		return Result{}, err
+	}
+	displays, shared := client.Displays()
+	if display == "" {
+		display = shared
+	}
+	if display == "" || display == screenview.DisplayAll {
+		if len(displays) != 1 {
+			return Result{}, fail("bad_request", "gather_windows needs display, an id from list_displays, while every monitor is shared")
+		}
+		display = displays[0].ID
+	}
+	if err := a.ensureControl(ctx, client); err != nil {
+		return Result{}, err
+	}
+	result, err := client.GatherWindows(ctx, display)
+	if err != nil {
+		return Result{}, err
+	}
+	return a.afterInput(ctx, client, fmt.Sprintf("Moved %d windows to %s; %d did not move.", result.Moved, result.Display, result.Failed))
+}
+
+func (a *Agent) matchResolution(ctx context.Context, args Args) (Result, error) {
+	display, err := args.str("display")
+	if err != nil {
+		return Result{}, err
+	}
+	width, err := args.number("width", 0)
+	if err != nil {
+		return Result{}, err
+	}
+	height, err := args.number("height", 0)
+	if err != nil {
+		return Result{}, err
+	}
+	var targets []screenview.DisplayTarget
+	if display != "" || width != 0 || height != 0 {
+		if display == "" || width < 1 || height < 1 {
+			return Result{}, fail("bad_request", "match_resolution needs display, width and height, or none of them to restore")
+		}
+		targets = []screenview.DisplayTarget{{Display: display, Width: int(width), Height: int(height)}}
+	}
+	client, err := a.session(ctx)
+	if err != nil {
+		return Result{}, err
+	}
+	if err := needCapability(client, screenview.CapabilityMatchDisplays, "changing the resolution"); err != nil {
+		return Result{}, err
+	}
+	if err := a.ensureControl(ctx, client); err != nil {
+		return Result{}, err
+	}
+	matches, err := client.MatchDisplays(ctx, targets)
+	if err != nil {
+		return Result{}, err
+	}
+	text := "Every monitor has its own resolution again."
+	for _, match := range matches {
+		if match.Match == screenview.MatchFailed {
+			return Result{}, fail("failed", "%s could not change: %s", match.Display, match.Error)
+		}
+		text = fmt.Sprintf("%s now uses %dx%d (%s).", match.Display, match.Width, match.Height, match.Match)
+	}
+	return a.afterInput(ctx, client, text)
 }
 
 func (a *Agent) uiAction(ctx context.Context, action string, args Args) (Result, error) {

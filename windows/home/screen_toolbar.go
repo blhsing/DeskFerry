@@ -30,7 +30,8 @@ type toolbarState struct {
 	mic            bool
 	fullscreen     bool
 	split          bool
-	monitors       int // the Work PC's monitors this session can show apart
+	monitors       int  // the Work PC's monitors this session can show apart
+	canGather      bool // the Work PC has the gather_windows capability
 }
 
 // toolbarButton is how one toolbar button looks in a state.
@@ -44,7 +45,7 @@ type toolbarButton struct {
 
 // toolbarButtons is the look of every state-dependent toolbar button.
 type toolbarButtons struct {
-	live, control, cad, clipboardSync, sound, mic, privacy, fullscreen, split toolbarButton
+	live, control, cad, clipboardSync, sound, mic, privacy, fullscreen, split, gather toolbarButton
 }
 
 const (
@@ -195,6 +196,15 @@ func (s toolbarState) buttons() toolbarButtons {
 	}
 	view.split = toolbarButton{icon: uikit.IconSplit, name: "Split monitors", enabled: reason == "" && !s.fullscreen, checked: s.split,
 		tip: toolbarTip("Split monitors: "+onOff(s.split), "Show each of the Work PC's monitors in a window of its own.", reason)}
+
+	if reason == "" && !s.canGather && s.controlAllowed {
+		reason = "the Work PC's DeskFerry is too old to move windows between its monitors."
+	}
+	if reason == "" {
+		reason = s.inControlUnavailable()
+	}
+	view.gather = toolbarButton{icon: uikit.IconGather, name: "Gather windows", enabled: reason == "",
+		tip: toolbarTip("Gather windows", "Move the windows on the Work PC's other monitors to the one you are viewing, shrinking those that do not fit.", reason)}
 	return view
 }
 
@@ -223,6 +233,7 @@ func (v *screenViewer) toolbarState() toolbarState {
 		state.canMic = client.HasCapability(screenview.CapabilityMic)
 		state.canPrivacy = client.HasCapability(screenview.CapabilityPrivacy)
 		state.privacy = client.Status().Privacy
+		state.canGather = client.HasCapability(screenview.CapabilityGatherWindows)
 	}
 	return state
 }
@@ -248,6 +259,7 @@ func (v *screenViewer) showToolbar(view toolbarButtons) {
 		{v.privacyButton, view.privacy},
 		{v.fullButton, view.fullscreen},
 		{v.splitButton, view.split},
+		{v.gatherButton, view.gather},
 	} {
 		if item.button == nil {
 			continue
@@ -266,6 +278,7 @@ func (v *screenViewer) showToolbar(view toolbarButtons) {
 		}{
 			{bar.live, view.live}, {bar.control, view.control}, {bar.cad, view.cad}, {bar.clipSync, view.clipboardSync},
 			{bar.sound, view.sound}, {bar.mic, view.mic}, {bar.privacy, view.privacy}, {bar.fullscreen, view.fullscreen},
+			{bar.gather, view.gather},
 		} {
 			if item.button == nil {
 				continue

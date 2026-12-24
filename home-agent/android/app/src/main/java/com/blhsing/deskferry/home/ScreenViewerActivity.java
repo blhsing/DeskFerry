@@ -186,6 +186,10 @@ public class ScreenViewerActivity extends Activity {
     private JSONArray displays = new JSONArray();
     private String sharedDisplay = "all";
     private boolean displaysCapable;
+    /** Moves the windows on the Work PC's other monitors to the one shown. */
+    private ImageButton gatherButton;
+    private boolean gatherCapable;
+    private boolean gatherPending;
     /** The Work PC can say where the text cursor is: the view follows it while typing. */
     private boolean caretCapable;
     private final Runnable caretFollow = this::requestCaretPan;
@@ -487,6 +491,10 @@ public class ScreenViewerActivity extends Activity {
         displayButton.setOnClickListener(v -> showDisplayChooser());
         displayButton.setVisibility(View.GONE);
         controls.addView(displayButton, ui.fixed(-1, 44, 6));
+        gatherButton = ui.iconButton(R.drawable.ic_df_gather, "Gather windows", true);
+        gatherButton.setOnClickListener(v -> gatherWindows());
+        gatherButton.setVisibility(View.GONE);
+        controls.addView(gatherButton, ui.fixed(44, 44, 6));
         // On narrow phones the row scrolls instead of squeezing the buttons; when it fits, the
         // live button takes the spare width.
         HorizontalScrollView controlsScroll = new HorizontalScrollView(this);
@@ -664,11 +672,85 @@ public class ScreenViewerActivity extends Activity {
         styleIconToggle(micButton, micOn, canMic || micOn);
         String micLabel = micOn ? "Stop microphone" : "Send microphone";
         describeButton(micButton, canMic || micOn ? micLabel : micLabel + " (" + micUnavailableReason() + ")");
+        if (gatherButton != null) {
+            String reason = gatherUnavailableReason();
+            styleIconToggle(gatherButton, false, reason == null);
+            describeButton(gatherButton, reason == null ? "Gather windows: move the windows on the Work PC's other monitors to the one you are viewing"
+                    : "Gather windows (" + reason + ")");
+        }
         boolean canPrivacy = phase == Phase.LIVE && privacyCapable && controlAllowed && !privacyPending;
         privacyButton.setImageResource(privacyOn ? R.drawable.ic_df_privacy : R.drawable.ic_df_privacy_off);
         styleIconToggle(privacyButton, privacyOn, canPrivacy);
         String privacyLabel = privacyOn ? "Turn the privacy screen off" : "Turn the privacy screen on: the Work PC's monitors look black and its speakers are muted";
         describeButton(privacyButton, canPrivacy ? privacyLabel : privacyLabel + " (" + privacyUnavailableReason() + ")");
+    }
+
+    /** Why windows cannot be gathered now, or null. */
+    private String gatherUnavailableReason() {
+        if (phase != Phase.LIVE) return "start the live view first";
+        if (!controlAllowed) return "remote control is turned off on the Work PC";
+        if (!gatherCapable) return "the Work PC's DeskFerry is too old";
+        if (!controlActive) return "take control first";
+        return gatherPending ? "moving" : null;
+    }
+
+    /** Main thread: gathers the Work PC's windows on the monitor shown, or asks which one. */
+    private void gatherWindows() {
+        String reason = gatherUnavailableReason();
+        if (reason != null) {
+            Toast.makeText(this, "Gather windows is unavailable: " + reason + ".", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (!"all".equals(sharedDisplay)) {
+            gatherWindowsOn(sharedDisplay);
+            return;
+        }
+        String[] ids = new String[displays.length()];
+        String[] labels = new String[ids.length];
+        for (int i = 0; i < ids.length; i++) {
+            JSONObject display = displays.optJSONObject(i);
+            ids[i] = display == null ? "" : display.optString("id");
+            labels[i] = display == null ? "" : displayLabel(display) + " " + display.optInt("width") + "\u00d7" + display.optInt("height");
+        }
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Gather windows on")
+                .setItems(labels, (dialog, which) -> gatherWindowsOn(ids[which]))
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void gatherWindowsOn(String id) {
+        Session from = session;
+        String name = displayShortName(id);
+        gatherPending = true;
+        updateControls();
+        try {
+            boolean sent = sendCommand(new JSONObject().put("cmd", "gather_windows").put("display", id), (ok, result, error) -> mainHandler.post(() -> {
+                if (session != from) return;
+                gatherPending = false;
+                updateControls();
+                String text = ok && result != null ? gatherText(result.optInt("moved"), result.optInt("failed"), name)
+                        : "Could not gather the windows: " + error;
+                Toast.makeText(this, text, Toast.LENGTH_LONG).show();
+            }));
+            if (!sent) {
+                gatherPending = false;
+                updateControls();
+            }
+        } catch (Exception ex) {
+            gatherPending = false;
+            updateControls();
+        }
+    }
+
+    /** How gathering windows went. */
+    static String gatherText(int moved, int failed, String display) {
+        String movedText = moved == 1 ? "1 window" : moved + " windows";
+        String failedText = failed == 1 ? "1 window" : failed + " windows";
+        if (moved == 0 && failed == 0) return "Every window is already on " + display + ".";
+        if (failed == 0) return "Moved " + movedText + " to " + display + ".";
+        if (moved == 0) return "Could not move " + failedText + " to " + display + ".";
+        return "Moved " + movedText + " to " + display + "; " + failedText + " did not move.";
     }
 
     /** Why the privacy screen cannot be changed now. */
@@ -1307,7 +1389,10 @@ public class ScreenViewerActivity extends Activity {
                 boolean canDisplays = hasCapability(capabilities, "displays");
                 boolean canCaret = hasCapability(capabilities, "caret");
                 boolean canPrivacy = hasCapability(capabilities, "privacy");
+                boolean canGather = hasCapability(capabilities, "gather_windows");
                 mainHandler.post(() -> {
+                    gatherCapable = canGather;
+                    gatherPending = false;
                     privacyCapable = canPrivacy;
                     privacyOn = false;
                     privacyPending = false;
@@ -2288,6 +2373,7 @@ public class ScreenViewerActivity extends Activity {
         if (displayButton != null) {
             displayButton.setVisibility(displaysCapable && list.length() > 1 ? View.VISIBLE : View.GONE);
             displayButton.setText(displayShortName(sharedDisplay));
+            gatherButton.setVisibility(displayButton.getVisibility());
         }
         applyPendingDisplay();
     }

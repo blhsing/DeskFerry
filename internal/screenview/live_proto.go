@@ -132,8 +132,11 @@ type Command struct {
 	JPEGQuality  int          `json:"jpeg_quality,omitempty"`
 	// Tier names an audio tier for audio_quality ("adaptive" for none).
 	Tier string `json:"tier,omitempty"`
-	// Display is a monitor ID from Displays, or "all", for display.
+	// Display is a monitor ID from Displays for gather_windows, or that or
+	// "all" for display.
 	Display string `json:"display,omitempty"`
+	// Targets are the resolutions match_displays asks for; none restores.
+	Targets []DisplayTarget `json:"targets,omitempty"`
 	// Window names a window for activate_window and close_window: an id from
 	// list_windows, or text matching its app or title.
 	Window string `json:"window,omitempty"`

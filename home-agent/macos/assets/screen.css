@@ -82,14 +82,16 @@ body.elsewhere .elsewhere-note {
   background: var(--viewport); color: #C2C9D6; font-size: 14px; text-align: center;
 }
 body.elsewhere .viewport { position: absolute; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }
-dialog#monitorDialog {
+dialog.small-dialog {
   max-width: 520px; width: calc(100vw - 48px); padding: 20px 24px;
   background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow-pop);
 }
-dialog#monitorDialog::backdrop { background: rgba(16, 24, 40, .45); }
-dialog#monitorDialog h2 { margin: 0 0 8px; font-size: 16px; }
-dialog#monitorDialog p { margin: 0 0 16px; color: var(--text-secondary); font-size: 13px; }
+dialog.small-dialog::backdrop { background: rgba(16, 24, 40, .45); }
+dialog.small-dialog h2 { margin: 0 0 8px; font-size: 16px; }
+dialog.small-dialog p { margin: 0 0 16px; color: var(--text-secondary); font-size: 13px; }
 .monitor-rows { display: grid; gap: 10px; margin-bottom: 20px; }
+.gather-rows { display: grid; gap: 4px; margin-bottom: 20px; }
+.match-check { margin-bottom: 6px; }
 .monitor-row { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 12px; font-size: 13px; }
 .monitor-row select { font: inherit; font-size: 13px; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border-strong); background: var(--surface); color: var(--text); }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }

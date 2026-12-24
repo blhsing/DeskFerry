@@ -538,6 +538,10 @@ func (a *Agent) Do(ctx context.Context, action string, args Args) (Result, error
 		return a.uiAction(ctx, action, args)
 	case "app_automation":
 		return a.appAutomation(ctx, args)
+	case "gather_windows":
+		return a.gatherWindows(ctx, args)
+	case "match_resolution":
+		return a.matchResolution(ctx, args)
 	case "list_displays":
 		client, err := a.session(ctx)
 		if err != nil {

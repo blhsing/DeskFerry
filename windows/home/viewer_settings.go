@@ -43,6 +43,9 @@ type viewerToggles struct {
 	Privacy       *bool `json:"privacy,omitempty"`
 	Fullscreen    *bool `json:"fullscreen,omitempty"`
 	Split         *bool `json:"split,omitempty"`
+	// MatchResolution: full screen gives the Work PC's monitors the
+	// resolution of the local monitors showing them.
+	MatchResolution *bool `json:"match_resolution,omitempty"`
 	// ScreenshotToClipboard: the camera copies to the clipboard instead of
 	// saving a PNG file.
 	ScreenshotToClipboard *bool `json:"screenshot_to_clipboard,omitempty"`

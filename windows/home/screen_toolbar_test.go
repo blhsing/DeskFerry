@@ -12,7 +12,7 @@ import (
 func (b toolbarButtons) all() map[string]toolbarButton {
 	return map[string]toolbarButton{
 		"live": b.live, "control": b.control, "cad": b.cad, "clipboard sync": b.clipboardSync,
-		"sound": b.sound, "mic": b.mic, "full screen": b.fullscreen,
+		"sound": b.sound, "mic": b.mic, "full screen": b.fullscreen, "split": b.split, "gather": b.gather,
 	}
 }
 

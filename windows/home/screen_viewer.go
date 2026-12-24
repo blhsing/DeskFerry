@@ -91,7 +91,10 @@ type screenViewer struct {
 	mapped           bool
 	bar              *floatingBar
 	splitButton      *uikit.IconButton
-	restoreShare     string // the shared display to go back to after split or full screen
+	gatherButton     *uikit.IconButton
+	// match keeps the Work PC's resolutions in step with full screen.
+	match        viewerMatch
+	restoreShare string // the shared display to go back to after split or full screen
 
 	mu                   sync.Mutex
 	cancel               context.CancelFunc
@@ -386,6 +389,7 @@ func (v *screenViewer) createWindow(title string) error {
 							},
 							gap(),
 							tool(&v.splitButton, uikit.IconSplit, "Split monitors", "", v.toggleSplit),
+							tool(&v.gatherButton, uikit.IconGather, "Gather windows", "", func() { v.gatherWindows(v.gatherButton) }),
 							tool(nil, uikit.IconMonitors, "Monitors", toolbarTip("Monitors", "Choose what each of this PC's monitors shows in full screen.", ""), v.showMonitorDialog),
 							tool(&v.fullButton, uikit.IconFullScreen, "Full screen", "", v.toggleFullscreen),
 							tool(&v.cameraButton, uikit.IconCamera, "Save screenshot as PNG", "", v.takeScreenshot),
@@ -972,6 +976,7 @@ func (v *screenViewer) setControlling(enable bool) {
 			return
 		}
 		v.controlling.Store(true)
+		v.syncMatch()
 		v.onUI(func() {
 			v.installKeyboardHook()
 			if v.canvas != nil {
@@ -985,7 +990,9 @@ func (v *screenViewer) setControlling(enable bool) {
 	if !v.controlling.Swap(false) {
 		return
 	}
-	// The Work PC ends the microphone together with control.
+	// The Work PC ends the microphone and matched resolutions together with
+	// control.
+	v.forgetMatch()
 	v.stopMic(false)
 	v.queueInput(screenview.InputEvent{T: "release_all"})
 	if client != nil {

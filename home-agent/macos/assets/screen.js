@@ -592,6 +592,88 @@ function initViewer() {
     $('shotToPng').setAttribute('aria-checked', toClipboard ? 'false' : 'true');
   }
 
+  // Gather windows: the Work PC moves the windows on its other monitors to
+  // the one being viewed; with several in one picture you choose which.
+  function gatherBlockReason() {
+    if (phaseNow() !== 'live') return 'Start the live view to gather windows.';
+    if (((state && state.displays) || []).length < 2) return 'The Work PC has one monitor.';
+    if (state.control_allowed !== true) return 'Control is turned off on the Work PC.';
+    if (state.gather_windows !== true) return 'This Work PC cannot move windows between its monitors. Update DeskFerry on it.';
+    if (!isControlling()) return 'Take control to gather windows.';
+    return '';
+  }
+
+  function displayName(id) {
+    const found = ((state && state.displays) || []).find(d => String(d.id).toLowerCase() === String(id).toLowerCase());
+    return found ? String(found.label || found.name || id) : String(id);
+  }
+
+  function gatherWindows(id) {
+    const reason = gatherBlockReason();
+    if (reason) { notice(reason, 'warning'); return; }
+    const viewed = id || state.display || 'all';
+    if (viewed !== 'all') {
+      if (!send({ type: 'gather_windows', display: String(viewed) })) notice('Not connected to DeskFerry Home.', 'warning');
+      return;
+    }
+    const rows = $('gatherRows');
+    rows.replaceChildren();
+    for (const display of state.displays) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'pick';
+      button.textContent = displayName(display.id) + ' ' + display.width + '×' + display.height;
+      button.addEventListener('click', () => { $('gatherDialog').close(); gatherWindows(String(display.id)); });
+      rows.appendChild(button);
+    }
+    try { window.focus(); } catch (error) { /* not allowed */ }
+    if (!$('gatherDialog').open) $('gatherDialog').showModal();
+  }
+
+  function onWindowsGathered(message) {
+    const name = displayName(message.display), moved = Number(message.moved) || 0, failed = Number(message.failed) || 0;
+    const count = n => n === 1 ? '1 window' : n + ' windows';
+    if (!moved && !failed) notice('Every window is already on ' + name + '.', 'info');
+    else if (!failed) notice('Moved ' + count(moved) + ' to ' + name + '.', 'success');
+    else notice((moved ? 'Moved ' + count(moved) + ' to ' + name + '; ' : '') + count(failed) + ' did not move.', 'warning');
+  }
+
+  // Match resolution: while you control the Work PC in full screen, its
+  // monitors use the resolutions of the screens showing them. The Work PC
+  // gives its own back when control ends, so taking control asks again. One
+  // request is out at a time; a change made meanwhile is sent after it.
+  const match = { wanted: [], applied: '', busy: false, asked: '' };
+
+  function setMatch(targets) { match.wanted = targets || []; syncMatch(); }
+
+  function syncMatch() {
+    if (phaseNow() !== 'live' || !isControlling() || !state || state.control_active !== true) { match.applied = ''; match.busy = false; return; }
+    const key = match.wanted.length ? JSON.stringify(match.wanted) : '';
+    if (match.busy || key === match.applied) return;
+    if (state.match_displays !== true) {
+      match.applied = key;
+      if (key) notice('The Work PC\'s resolution cannot be matched. Update DeskFerry on it.', 'warning');
+      return;
+    }
+    if (send({ type: 'match_displays', targets: match.wanted })) { match.busy = true; match.asked = key; }
+  }
+
+  function onDisplaysMatched(message) {
+    const asked = match.asked ? JSON.parse(match.asked) : [];
+    match.busy = false;
+    match.applied = match.asked;
+    const problems = [];
+    (message.displays || []).forEach((result, index) => {
+      if (!asked[index] || result.match === 'exact') return;
+      const name = displayName(result.display), wanted = asked[index].width + '×' + asked[index].height, now = result.width + '×' + result.height;
+      if (result.match === 'same_shape') problems.push(name + ' does not offer ' + wanted + ' and uses ' + now + '.');
+      else if (result.match === 'none') problems.push(name + ' offers no resolution like ' + wanted + ' and stays at ' + now + '.');
+      else problems.push(name + ' could not change to ' + wanted + ': ' + (result.error || 'refused') + '.');
+    });
+    if (problems.length) notice(problems.join(' '), 'warning');
+    syncMatch();
+  }
+
   function copyScreenshot() {
     if (!hasFrame) { notice('There is no screen image to copy yet.', 'warning'); return; }
     if (!send({ type: 'copy_screenshot' })) notice('Not connected to DeskFerry Home.', 'warning');
@@ -644,6 +726,8 @@ function initViewer() {
       case 'cursor': onCursor(message); break;
       case 'clipboard_progress': showClipStatus(String(message.text || ''), ''); break;
       case 'clipboard_copied': onClipboardCopied(message); break;
+      case 'windows_gathered': onWindowsGathered(message); break;
+      case 'displays_matched': onDisplaysMatched(message); break;
       case 'screenshot_copied': notice('Screenshot copied to the clipboard.', 'success'); break;
       case 'error': onError(message); break;
     }
@@ -682,11 +766,23 @@ function initViewer() {
       else if (mic.confirmed) stopMic(false, 'The Work PC ended your microphone.');
     }
     restoreToggles(previous);
+    syncMatch();
     render();
   }
 
   function onError(message) {
     const raw = String(message.error || '');
+    if (message.for === 'gather_windows') {
+      notice('Could not gather the windows: ' + friendlyError(raw), 'danger');
+      return;
+    }
+    if (message.for === 'match_displays') {
+      // Not asked again until something changes.
+      match.busy = false; match.applied = match.asked;
+      notice('Could not match the Work PC\'s resolution: ' + friendlyError(raw), 'danger');
+      syncMatch();
+      return;
+    }
     if (message.for === 'copy_screenshot') {
       notice('Could not copy the screenshot: ' + friendlyError(raw), 'danger');
       return;
@@ -1864,6 +1960,9 @@ function initViewer() {
 
     // Privacy screen: the Work PC's monitors look black and its speakers are
     // muted for people near it, while this viewer still sees and hears all.
+    const gatherReason = gatherBlockReason();
+    $('gatherBtn').setAttribute('aria-disabled', gatherReason ? 'true' : 'false');
+    $('gatherBtn').title = gatherReason || 'Move the windows on the Work PC\'s other monitors to the one you are viewing, shrinking those that do not fit';
     const privacyBtn = $('privacyBtn'), privacyOn = phase === 'live' && info.privacy === true;
     const privacyReason = phase !== 'live' ? 'Start the live view to use the privacy screen.'
       : info.privacy_available !== true ? 'This Work PC has no privacy screen: it needs a current DeskFerry with remote control allowed, on Windows 10 2004 or later.' : '';
@@ -1989,7 +2088,7 @@ function initViewer() {
     return button ? { pressed: button.getAttribute('aria-pressed') === 'true', enabled: !button.disabled && button.getAttribute('aria-disabled') !== 'true', title: button.title } : { pressed: false, enabled: false };
   }
   function look() {
-    return { control: buttonLook('controlBtn'), sas: buttonLook('sasBtn'), clip: buttonLook('clipSyncBtn'), sound: buttonLook('soundBtn'), mic: buttonLook('micBtn'), privacy: buttonLook('privacyBtn'), monitors: { enabled: true }, exit: { enabled: true } };
+    return { control: buttonLook('controlBtn'), sas: buttonLook('sasBtn'), clip: buttonLook('clipSyncBtn'), sound: buttonLook('soundBtn'), mic: buttonLook('micBtn'), privacy: buttonLook('privacyBtn'), gather: buttonLook('gatherBtn'), monitors: { enabled: true }, exit: { enabled: true } };
   }
   const viewerApi = {
     canvas: () => canvas,
@@ -2009,6 +2108,10 @@ function initViewer() {
     toggleSound: () => $('soundBtn').click(),
     toggleMic: () => $('micBtn').click(),
     togglePrivacy: () => $('privacyBtn').click(),
+    gatherWindows,
+    matchResolution: () => loadToggles().match_resolution === true,
+    setMatchResolution: on => saveToggle('match_resolution', on === true),
+    setMatch,
     showMonitors: () => { window.focus(); monitors.showDialog(); },
     exitMonitors: () => monitors.exitMapped(),
     viewClosed: id => monitors.viewClosed(id),
@@ -2023,6 +2126,7 @@ function initViewer() {
   monitors = Monitors ? Monitors.createMonitorManager(viewerApi, document, window) : null;
   window.DeskFerryViewer = viewerApi;
   $('splitBtn').addEventListener('click', () => { if (monitors) monitors.toggleSplit(); });
+  $('gatherBtn').addEventListener('click', () => gatherWindows(''));
   $('monitorsBtn').addEventListener('click', () => { if (monitors) monitors.showDialog(); });
 
   render();

@@ -86,6 +86,12 @@ var (
 		outline(3.25, 3.75, 8.5, 6.5, 1.5), outline(8.25, 9.75, 8.5, 6.5, 1.5),
 		stroke(5.5, 12.25, 5.5, 16.25), path(false, 3.75, 14.5, 5.5, 16.25, 7.25, 14.5),
 	)
+	// IconGather is a monitor with arrows into it from both sides, for
+	// bringing the other monitors' windows to one.
+	IconGather = newIcon("gather",
+		outline(3.25, 3.75, 13.5, 9.5, 1.5), stroke(10, 13.25, 10, 16.25), stroke(7, 16.25, 13, 16.25),
+		path(false, 5.75, 6.25, 8, 8.5, 5.75, 10.75), path(false, 14.25, 6.25, 12, 8.5, 14.25, 10.75),
+	)
 	// IconChevronDown is a small downward chevron, for the narrow button
 	// that opens a split button's menu.
 	IconChevronDown = newIcon("chevron-down", path(false, 6.75, 8.5, 10, 11.75, 13.25, 8.5))
@@ -96,6 +102,6 @@ func Icons() []Icon {
 	return []Icon{
 		IconPlay, IconStop, IconPointer, IconKeyboard, IconClipboardSync, IconClipboardSyncOff,
 		IconSpeaker, IconSpeakerOff, IconMicrophone, IconMicrophoneOff, IconFullScreen, IconFullScreenExit, IconCamera,
-		IconSplit, IconMonitors, IconPrivacyOff, IconPrivacy, IconChevronDown,
+		IconSplit, IconMonitors, IconPrivacyOff, IconPrivacy, IconGather, IconChevronDown,
 	}
 }
