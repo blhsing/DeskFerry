@@ -137,7 +137,7 @@ Build the native Linux relay binary:
 On Windows hosts where endpoint protection falsely classifies stripped Go PE files, build the Windows deliverables with symbols and compiler optimizations disabled:
 
 ```powershell
-.\build\build-go.ps1 -DebugWindows
+.\build\build-windows.ps1 -DebugWindows
 ```
 
 Artifact:
@@ -546,7 +546,7 @@ Build and test Go targets:
 .\build\build-go.ps1
 ```
 
-Create the self-contained merged Windows executable:
+Create the self-contained merged Windows executable (`build-go.ps1` alone only leaves the program without its network component in `dist\tmp\windows-bare`):
 
 ```powershell
 .\build\build-windows.ps1 -SkipGoBuild

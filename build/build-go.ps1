@@ -13,6 +13,11 @@ $root = Split-Path -Parent $PSScriptRoot
 $out = Join-Path $root 'dist/bin'
 $tmp = Join-Path $root 'dist/tmp'
 $goCache = Join-Path $root 'dist/gocache'
+# The Windows program without its network component goes to a staging folder:
+# build-windows.ps1 makes the finished executable in dist/bin from it, and
+# this script must never replace that one with the bare program.
+$windowsStage = Join-Path $root 'dist/tmp/windows-bare'
+New-Item -ItemType Directory -Force -Path $windowsStage | Out-Null
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 New-Item -ItemType Directory -Force -Path $goCache | Out-Null
@@ -137,7 +142,7 @@ try {
         if ($DebugArtifactSuffix -and $target.GOOS -eq 'windows') {
             $artifactName = [IO.Path]::GetFileNameWithoutExtension($artifactName) + '-debug.exe'
         }
-        $path = Join-Path $out $artifactName
+        $path = Join-Path $(if ($target.GOOS -eq 'windows') { $windowsStage } else { $out }) $artifactName
         $ldflags = '-s -w'
         if ($target.ContainsKey('Ldflags')) {
             $ldflags = $target.Ldflags

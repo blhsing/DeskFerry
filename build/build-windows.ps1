@@ -16,6 +16,8 @@ $dependencyDir = Join-Path $root 'dist/deps/windows'
 $extractDir = Join-Path $root 'dist/tmp/windows-dependencies'
 $payloadDir = Join-Path $root 'dist/tmp/windows-payload'
 $payloadZip = Join-Path $root 'dist/tmp/DeskFerryPayload.zip'
+# build-go.ps1 leaves the program without the network component here.
+$windowsStage = Join-Path $root 'dist/tmp/windows-bare'
 
 $wintunVersion = '0.14.1'
 $wintunURL = "https://www.wintun.net/builds/wintun-$wintunVersion.zip"
@@ -82,20 +84,14 @@ Compress-Archive -Path (Join-Path $payloadDir '*') -DestinationPath $payloadZip 
 
 $suffix = if ($DebugArtifactSuffix) { '-debug' } else { '' }
 $output = Join-Path $binDir "deskferry-windows-amd64$suffix.exe"
-$stub = "$output.stub"
-if (-not (Test-Path -LiteralPath $output -PathType Leaf)) { throw "Missing Windows executable: $output" }
-Copy-Item -LiteralPath $output -Destination $stub -Force
+$stub = Join-Path $windowsStage "deskferry-windows-amd64$suffix.exe"
+if (-not (Test-Path -LiteralPath $stub -PathType Leaf)) { throw "Missing Windows program: $stub (run build-go.ps1 first, or leave out -SkipGoBuild)" }
+Push-Location $root
 try {
-    Push-Location $root
-    try {
-        go run ./build/tools/sfxzip -stub $stub -zip $payloadZip -output $output
-        if ($LASTEXITCODE -ne 0) { throw 'Self-contained Windows executable assembly failed' }
-    }
-    finally { Pop-Location }
+    go run ./build/tools/sfxzip -stub $stub -zip $payloadZip -output $output
+    if ($LASTEXITCODE -ne 0) { throw 'Self-contained Windows executable assembly failed' }
 }
-finally {
-    Remove-Item -LiteralPath $stub -Force -ErrorAction SilentlyContinue
-}
+finally { Pop-Location }
 
 if (-not (Test-Path -LiteralPath $output -PathType Leaf)) { throw "Build did not produce $output" }
 $hash = (Get-FileHash -LiteralPath $output -Algorithm SHA256).Hash
