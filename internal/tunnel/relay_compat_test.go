@@ -179,7 +179,7 @@ func TestExternalRelayV2OnDemand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ValidateSessionOffer(offer, room, "compat-agent", time.Now().UTC()); err != nil {
+	if err := ValidateSessionOffer(offer, room, "compat-agent"); err != nil {
 		t.Fatal(err)
 	}
 	if err := WriteControlMessage(ctx, control, ControlMessage{Type: MessageAccept, SessionID: offer.SessionID}); err != nil {
@@ -369,7 +369,7 @@ func TestExternalRelayHTTPStreamV2(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("offer received after %s expires=%s", time.Since(started), offer.ExpiresAt.Format(time.RFC3339Nano))
-	if err := ValidateSessionOffer(offer, room, "compat-http-agent", time.Now().UTC()); err != nil {
+	if err := ValidateSessionOffer(offer, room, "compat-http-agent"); err != nil {
 		t.Fatal(err)
 	}
 	if err := WriteControlMessage(ctx, control, ControlMessage{Type: MessageAccept, SessionID: offer.SessionID}); err != nil {

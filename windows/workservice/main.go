@@ -1019,7 +1019,7 @@ func runAgentControlOnce(ctx, sessionCtx context.Context, cfg config, agentID st
 		if message.Type != tunnel.MessageSessionOffer {
 			continue
 		}
-		if err := tunnel.ValidateSessionOffer(message, tunnel.RelayRoomToken(cfg.RelayAddr, ""), agentID, time.Now().UTC()); err != nil {
+		if err := tunnel.ValidateSessionOffer(message, tunnel.RelayRoomToken(cfg.RelayAddr, ""), agentID); err != nil {
 			result := tunnel.MessageUnsupportedVersion
 			if message.ProtocolVersion == tunnel.ProtocolVersion2 {
 				result = tunnel.MessageServiceDisabled
@@ -1044,7 +1044,7 @@ func runAgentControlOnce(ctx, sessionCtx context.Context, cfg config, agentID st
 
 func serveOfferedSession(parent context.Context, cfg config, agentID string, target serviceTarget, offer tunnel.ControlMessage, writer *controlWriter, limiter chan struct{}) {
 	defer func() { <-limiter }()
-	sessionCtx, cancel := context.WithDeadline(parent, offer.ExpiresAt)
+	sessionCtx, cancel := context.WithTimeout(parent, tunnel.OfferLifetime(offer))
 	defer cancel()
 	started := time.Now()
 	var localConn net.Conn

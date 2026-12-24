@@ -1,5 +1,9 @@
 # Release Notes
 
+## 0.24.1 - 2026-12-24
+
+- Fix a Work PC refusing every connection with "session offer expired" when its clock runs fast. The Work service compared the relay's deadline for each connection, eight seconds ahead, with the PC's own clock, so a clock more than eight seconds fast shut out everyone, including whoever would have set it right. It now counts the allowed time from when the request arrives. The relay still drops requests answered too late.
+
 ## 0.24.0 - 2026-12-24
 
 - Gather windows on the monitor you are viewing. A new **Gather windows** button in the Windows, macOS and Android viewers (and the full-screen bars) moves the windows on the Work PC's other monitors to the one shown, shrinking those that do not fit; maximized and minimized windows stay so. When one picture shows every monitor, it asks which one. It needs control.

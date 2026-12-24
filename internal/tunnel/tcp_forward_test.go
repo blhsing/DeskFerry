@@ -63,11 +63,11 @@ func TestParseTCPForwardListeners(t *testing.T) {
 func TestValidateSessionOfferAcceptsTCPForward(t *testing.T) {
 	now := time.Now().UTC()
 	offer := ControlMessage{Type: MessageSessionOffer, SessionID: "0123456789abcdef0123456789abcdef", Room: "workdesk", Service: "tcp-15432", CreatedAt: now, ExpiresAt: now.Add(8 * time.Second), ProtocolVersion: ProtocolVersion2}
-	if err := ValidateSessionOffer(offer, "workdesk", "agent-1", now); err != nil {
+	if err := ValidateSessionOffer(offer, "workdesk", "agent-1"); err != nil {
 		t.Fatal(err)
 	}
 	offer.Service = "tcp-0"
-	if err := ValidateSessionOffer(offer, "workdesk", "agent-1", now); err == nil {
+	if err := ValidateSessionOffer(offer, "workdesk", "agent-1"); err == nil {
 		t.Fatal("invalid TCP forward service was accepted")
 	}
 }

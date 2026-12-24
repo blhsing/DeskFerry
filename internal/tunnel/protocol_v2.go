@@ -218,7 +218,23 @@ func sessionResult(message ControlMessage) (string, bool, error) {
 	return info.SessionID, info.ProtocolV2, err
 }
 
-func ValidateSessionOffer(message ControlMessage, room, agentID string, now time.Time) error {
+// maxOfferLifetime bounds how long an agent works on one offer, whatever the
+// relay says.
+const maxOfferLifetime = time.Minute
+
+// OfferLifetime is how long after its arrival an offer may be answered. Both
+// of an offer's times are the relay's, so only the time between them means
+// anything here: an agent whose own clock is wrong would otherwise refuse
+// every offer, and with them the connections needed to set its clock. The
+// relay itself drops answers that come too late.
+func OfferLifetime(message ControlMessage) time.Duration {
+	if message.ExpiresAt.IsZero() || message.CreatedAt.IsZero() {
+		return 0
+	}
+	return min(message.ExpiresAt.Sub(message.CreatedAt), maxOfferLifetime)
+}
+
+func ValidateSessionOffer(message ControlMessage, room, agentID string) error {
 	if message.Type != MessageSessionOffer {
 		return fmt.Errorf("unexpected control message %q", message.Type)
 	}
@@ -237,11 +253,8 @@ func ValidateSessionOffer(message ControlMessage, room, agentID string, now time
 	if !IsKnownService(message.Service) {
 		return fmt.Errorf("session offer has unsupported service %q", message.Service)
 	}
-	if message.ExpiresAt.IsZero() || !now.Before(message.ExpiresAt) {
+	if OfferLifetime(message) <= 0 {
 		return errors.New("session offer expired")
-	}
-	if message.CreatedAt.After(now.Add(30 * time.Second)) {
-		return errors.New("session offer creation time is in the future")
 	}
 	return nil
 }

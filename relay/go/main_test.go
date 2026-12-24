@@ -275,7 +275,7 @@ func TestV2OnDemandSessionPairingAndBusyRejection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := tunnel.ValidateSessionOffer(offer, "unit-v2", "unit-agent", time.Now().UTC()); err != nil {
+	if err := tunnel.ValidateSessionOffer(offer, "unit-v2", "unit-agent"); err != nil {
 		t.Fatal(err)
 	}
 	if !offer.Heartbeat {
@@ -1016,7 +1016,7 @@ func TestV2TCPForwardServicePairs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := tunnel.ValidateSessionOffer(offer, "unit-tcp", "unit-agent", time.Now().UTC()); err != nil || offer.Service != service {
+	if err := tunnel.ValidateSessionOffer(offer, "unit-tcp", "unit-agent"); err != nil || offer.Service != service {
 		t.Fatalf("offer=%+v error=%v", offer, err)
 	}
 	if err := tunnel.WriteControlMessage(ctx, control, tunnel.ControlMessage{Type: tunnel.MessageAccept, SessionID: offer.SessionID}); err != nil {
