@@ -185,9 +185,9 @@ func (s toolbarState) buttons() toolbarButtons {
 	}
 
 	view.fullscreen = toolbarButton{icon: uikit.IconFullScreen, name: "Full screen", enabled: true,
-		tip: toolbarTip("Full screen", "Show the Work PC full screen on this PC's monitors, as chosen in Monitors. Esc or the floating bar ends it.", "")}
+		tip: toolbarTip("Full screen", "Show the Work PC full screen on this PC's monitors, as chosen in Monitors. Ctrl+Alt+Shift+F starts and ends it, even while you are in control.", "")}
 	if s.fullscreen {
-		view.fullscreen = toolbarButton{icon: uikit.IconFullScreenExit, name: "Exit full screen", tip: toolbarTip("Exit full screen", "", ""), enabled: true, checked: true}
+		view.fullscreen = toolbarButton{icon: uikit.IconFullScreenExit, name: "Exit full screen", tip: toolbarTip("Exit full screen (Ctrl+Alt+Shift+F)", "", ""), enabled: true, checked: true}
 	}
 
 	reason = s.liveUnavailable()

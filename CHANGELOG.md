@@ -1,5 +1,10 @@
 # Release Notes
 
+## 0.24.2 - 2026-12-25
+
+- Keep the full-screen control bar in reach when monitors change. The Windows viewer placed the picture and the bar only when full screen began, so a monitor switched off or gone to sleep later took the bar with it. Full screen now moves to a monitor that is still there, with the bar at its top centre, and returns when the first monitor does; **Match this PC's resolution** follows. The bar also comes back when dragged off the edge, and the viewer's window when its monitor is gone. The macOS viewer keeps its bar inside a window that shrinks.
+- New shortcut in the Windows viewer: **Ctrl+Alt+Shift+F** starts and ends full screen, even while you are in control.
+
 ## 0.24.1 - 2026-12-24
 
 - Fix a Work PC refusing every connection with "session offer expired" when its clock runs fast. The Work service compared the relay's deadline for each connection, eight seconds ahead, with the PC's own clock, so a clock more than eight seconds fast shut out everyone, including whoever would have set it right. It now counts the allowed time from when the request arrives. The relay still drops requests answered too late.

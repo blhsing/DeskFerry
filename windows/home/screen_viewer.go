@@ -88,6 +88,10 @@ type screenViewer struct {
 	// singleFullscreen: full screen shows the one monitor chosen in
 	// Display on the monitor the window was on.
 	singleFullscreen bool
+	// fullscreenPlaces are full screen's pictures and the monitors they were
+	// put on; refitTimers fit them to monitors that changed.
+	fullscreenPlaces []fullscreenPlace
+	refitTimers      []*time.Timer
 	mapped           bool
 	bar              *floatingBar
 	splitButton      *uikit.IconButton
@@ -226,6 +230,10 @@ func (w *screenCanvasWidget) WndProc(hwnd win.HWND, msg uint32, wParam, lParam u
 			return result
 		}
 	} else {
+		if isFullscreenShortcut(msg, wParam) {
+			w.viewer.onUI(w.viewer.toggleFullscreen)
+			return 0
+		}
 		if w.viewer.handlePanMessage(hwnd, msg, wParam) {
 			return 0
 		}
@@ -447,6 +455,7 @@ func (v *screenViewer) createWindow(title string) error {
 	}
 	v.stats = &statsLine{widget: statsWidget}
 	uikit.InstallTitleBar(v.mw, titleStrip, minimizeButton, maximizeButton, closeButton)
+	v.followDisplayChanges()
 	v.titleButtons = [3]win.HWND{minimizeButton.Handle(), maximizeButton.Handle(), closeButton.Handle()}
 	v.maximizeButton = maximizeButton
 	uikit.ResizeWindow(v.mw, 1100, 760)
@@ -1254,6 +1263,11 @@ func screenKeyboardHook(code int, wParam, lParam uintptr) uintptr {
 			v.setControlling(false)
 			v.saveToggle(func(t *viewerToggles) { t.Control = boolOf(false) })
 		}()
+		return 1
+	}
+	if info.VKCode == 'F' && !up && hookModifiers.ctrl && hookModifiers.alt && hookModifiers.shift {
+		v.queueInput(screenview.InputEvent{T: "release_all"})
+		v.onUI(v.toggleFullscreen)
 		return 1
 	}
 	v.queueInput(screenview.InputEvent{

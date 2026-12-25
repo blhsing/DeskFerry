@@ -119,6 +119,13 @@
       box.style.left = Math.max(0, Math.min(maxX, event.clientX - drag.dx)) + 'px';
       box.style.top = Math.max(0, Math.min(maxY, event.clientY - drag.dy)) + 'px';
     });
+    // A smaller window must not leave the bar outside it.
+    win.addEventListener('resize', () => {
+      if (!box.style.left && !box.style.top) return;
+      const rect = box.getBoundingClientRect();
+      box.style.left = Math.max(0, Math.min(rect.left, win.innerWidth - box.offsetWidth)) + 'px';
+      box.style.top = Math.max(0, Math.min(rect.top, win.innerHeight - box.offsetHeight)) + 'px';
+    });
     const end = event => { if (drag && event.pointerId === drag.id) drag = null; };
     grip.addEventListener('pointerup', end);
     grip.addEventListener('pointercancel', end);

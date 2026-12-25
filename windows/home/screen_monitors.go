@@ -115,6 +115,10 @@ func (c *monitorViewCanvas) WndProc(hwnd win.HWND, msg uint32, wParam, lParam ui
 			return result
 		}
 	} else {
+		if isFullscreenShortcut(msg, wParam) {
+			v.onUI(v.toggleFullscreen)
+			return 0
+		}
 		switch msg {
 		case win.WM_LBUTTONDOWN:
 			win.SetFocus(hwnd)
@@ -482,6 +486,7 @@ func (v *screenViewer) enterFullscreen() {
 		v.shareAllForViews(v.liveClient())
 	}
 	title := v.mw.Title()
+	v.fullscreenPlaces = nil
 	for index, assignment := range assignments {
 		if assignment.Remote == "" {
 			continue
@@ -494,6 +499,7 @@ func (v *screenViewer) enterFullscreen() {
 			continue
 		}
 		v.views = append(v.views, view)
+		v.fullscreenPlaces = append(v.fullscreenPlaces, fullscreenPlace{local: local, remote: assignment.Remote})
 	}
 	if len(v.views) == 0 {
 		v.mapped = false
@@ -573,6 +579,7 @@ func (v *screenViewer) exitFullscreen() {
 	v.closeBar()
 	v.closeViews()
 	win.ShowWindow(v.mw.Handle(), win.SW_SHOW)
+	v.keepWindowOnScreen()
 	v.reapplyDPI()
 	v.activateWindow()
 	v.restoreShareAfterViews()
@@ -694,6 +701,8 @@ type floatingBar struct {
 	grip       *walk.CustomWidget
 	// notice is the note below the bar (nil until first shown).
 	notice *barNotice
+	// monitor is the area of the monitor the bar was opened on.
+	monitor image.Rectangle
 }
 
 func (v *screenViewer) openBar(owner *monitorView) {
@@ -769,6 +778,7 @@ func (v *screenViewer) openBar(owner *monitorView) {
 					if button == walk.LeftButton && bar.dragging {
 						bar.dragging = false
 						win.ReleaseCapture()
+						v.keepBarOnScreen()
 					}
 				},
 			},
@@ -812,6 +822,7 @@ func (v *screenViewer) openBar(owner *monitorView) {
 	width := scale(20 + buttons*(uikit.ButtonHeight+uikit.Space4) + uikit.NarrowButtonWidth + uikit.Space4 + 3*(1+uikit.Space4) + uikit.Space4 + uikit.Space8 + 8)
 	height := scale(uikit.ButtonHeight + 2*uikit.Space4 + 2)
 	monitor := owner.mw.BoundsPixels()
+	bar.monitor = image.Rect(monitor.X, monitor.Y, monitor.X+monitor.Width, monitor.Y+monitor.Height)
 	x, y := barPosition(walk.Rectangle{X: monitor.X, Y: monitor.Y, Width: monitor.Width, Height: monitor.Height}, width, scale(12))
 	win.SetWindowPos(hwnd, win.HWND_TOP, int32(x), int32(y), int32(width), int32(height), swpFrameChanged)
 	bar.mw.Closing().Attach(func(_ *bool, reason walk.CloseReason) {
@@ -822,6 +833,12 @@ func (v *screenViewer) openBar(owner *monitorView) {
 	})
 	v.bar = bar
 	bar.mw.Show()
+	// The layout can make the bar a little wider than worked out above:
+	// centre what is really there.
+	if real := windowRectOf(hwnd); real.Dx() != width {
+		x, y = barPosition(walk.Rectangle{X: monitor.X, Y: monitor.Y, Width: monitor.Width, Height: monitor.Height}, real.Dx(), scale(12))
+		win.SetWindowPos(hwnd, 0, int32(x), int32(y), 0, 0, win.SWP_NOSIZE|win.SWP_NOZORDER|win.SWP_NOACTIVATE)
+	}
 	v.updateControlButtons()
 	v.showCameraTips()
 }
