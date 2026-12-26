@@ -237,7 +237,7 @@ func activeInteractiveUserToken() (windows.Token, uint32, error) {
 		// reattaching it to the console ended the RDP sign-in.
 		if enumerateErr == nil {
 			disconnectedFor, known := sessionDisconnectedFor(sessionID)
-			if reason := reattachBlocked(unsafe.Slice(sessionInfo, int(sessionCount)), sessionID, disconnectedFor, known); reason != "" {
+			if reason := reattachBlocked(unsafe.Slice(sessionInfo, int(sessionCount)), consoleSessionID, sessionID, disconnectedFor, known); reason != "" {
 				log.Printf("not reattaching disconnected Windows session=%d: %s", sessionID, reason)
 				failures = append(failures, fmt.Errorf("the Windows session is %s; DeskFerry leaves it alone, so try again once Remote Desktop is closed", reason))
 				continue
@@ -319,9 +319,14 @@ const reattachMinDisconnected = 60 * time.Second
 // the console, or "": another session is connecting or connected over
 // Remote Desktop, or this one was disconnected too recently (or when is
 // unknown).
-func reattachBlocked(sessions []windows.WTS_SESSION_INFO, target uint32, disconnectedFor time.Duration, known bool) string {
+func reattachBlocked(sessions []windows.WTS_SESSION_INFO, consoleSessionID, target uint32, disconnectedFor time.Duration, known bool) string {
 	for _, session := range sessions {
 		if session.SessionID == target || session.SessionID == 0 || session.SessionID >= 65536 {
+			continue
+		}
+		// Windows leaves the physical console connected at the sign-in
+		// screen after RDP disconnects. It is the destination for tscon.
+		if session.SessionID == consoleSessionID && session.State == windows.WTSConnected {
 			continue
 		}
 		switch session.State {

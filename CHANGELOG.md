@@ -1,5 +1,9 @@
 # Release Notes
 
+## 0.24.3 - 2026-12-26
+
+- Fixed a Windows screen viewer connection failure after Remote Desktop disconnects. The Work agent mistook the console sign-in screen for a new Remote Desktop connection. It can now restore the disconnected desktop after the one-minute wait while still protecting Remote Desktop sign-ins.
+
 ## 0.24.2 - 2026-12-25
 
 - Keep the full-screen control bar in reach when monitors change. The Windows viewer placed the picture and the bar only when full screen began, so a monitor switched off or gone to sleep later took the bar with it. Full screen now moves to a monitor that is still there, with the bar at its top centre, and returns when the first monitor does; **Match this PC's resolution** follows. The bar also comes back when dragged off the edge, and the viewer's window when its monitor is gone. The macOS viewer keeps its bar inside a window that shrinks.

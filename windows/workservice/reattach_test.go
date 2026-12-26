@@ -19,20 +19,28 @@ func TestReattachWaitsForRemoteDesktop(t *testing.T) {
 		return list
 	}
 	// Left disconnected for a while with nothing else going on: reattach.
-	if reason := reattachBlocked(sessions(), 2, 5*time.Minute, true); reason != "" {
+	if reason := reattachBlocked(sessions(), 1, 2, 5*time.Minute, true); reason != "" {
 		t.Fatalf("blocked: %s", reason)
+	}
+	// The sign-in console can stay connected long after RDP disconnects.
+	console := windows.WTS_SESSION_INFO{SessionID: 1, State: windows.WTSConnected}
+	if reason := reattachBlocked(append(sessions(), console), 1, 2, 5*time.Minute, true); reason != "" {
+		t.Fatalf("idle console blocked reattachment: %s", reason)
+	}
+	if reason := reattachBlocked(append(sessions(), console), 0xffffffff, 2, 5*time.Minute, true); reason == "" {
+		t.Fatal("ignored a connected session without a known console")
 	}
 	// An RDP sign-in in progress (session 3 connecting or signed in).
 	for _, state := range []uint32{windows.WTSConnectQuery, windows.WTSConnected, windows.WTSActive} {
-		if reason := reattachBlocked(sessions(state), 2, 5*time.Minute, true); !strings.Contains(reason, "Remote Desktop") {
+		if reason := reattachBlocked(append(sessions(state), console), 1, 2, 5*time.Minute, true); !strings.Contains(reason, "Remote Desktop") {
 			t.Fatalf("state %d: %q", state, reason)
 		}
 	}
 	// Just disconnected, or when is unknown: wait.
-	if reason := reattachBlocked(sessions(), 2, 12*time.Second, true); !strings.Contains(reason, "12s") {
+	if reason := reattachBlocked(append(sessions(), console), 1, 2, 12*time.Second, true); !strings.Contains(reason, "12s") {
 		t.Fatalf("recent: %q", reason)
 	}
-	if reason := reattachBlocked(sessions(), 2, 0, false); reason == "" {
+	if reason := reattachBlocked(sessions(), 1, 2, 0, false); reason == "" {
 		t.Fatal("unknown disconnect time allowed")
 	}
 }
