@@ -470,11 +470,22 @@ final class ResumableRelayStream {
     }
 
     static final class SessionRejectedException extends IOException {
+        private static final java.util.regex.Pattern RETRY_AFTER =
+                java.util.regex.Pattern.compile("; retry in (\\d{1,3})s$");
+
         final String result;
+        /** The Work PC's own words, without the wait it asked for. */
+        final String reason;
+        /** Seconds after which the Work PC asked to be tried again, or 0. */
+        final int retryAfterSeconds;
 
         SessionRejectedException(String result, String reason) {
             super("relay session rejected: " + result + (reason.isEmpty() ? "" : " (" + reason + ")"));
             this.result = result;
+            java.util.regex.Matcher retry = RETRY_AFTER.matcher(reason);
+            boolean wait = "service-disabled".equals(result) && retry.find();
+            this.reason = wait ? reason.substring(0, retry.start()) : reason;
+            retryAfterSeconds = wait ? Integer.parseInt(retry.group(1)) : 0;
         }
 
         boolean terminal() {

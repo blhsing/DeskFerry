@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/png"
 	"math"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -624,10 +625,22 @@ func screenReconnectDelay(attempt int) time.Duration {
 // was established, why it ended, and whether the Work PC ended it on purpose.
 func (v *screenViewer) runSession(ctx context.Context, reconnecting bool) (bool, string, bool) {
 	cfg := v.cfg
-	conn, route, err := dialRelayService(ctx, cfg, tunnel.ServiceScreen)
+	var conn net.Conn
+	var route relayConnectionRoute
+	waited := false
+	err := tunnel.DialWithRetryAfter(ctx, func() (err error) {
+		conn, route, err = dialRelayService(ctx, cfg, tunnel.ServiceScreen)
+		return err
+	}, func(text string, seconds int) {
+		if !waited {
+			waited = true
+			v.owner.appendLog("Screen session waiting %d s: %s.", seconds, text)
+		}
+		v.setStatus(fmt.Sprintf("%s; connecting in %d s... Select Stop to stop.", text, seconds))
+	})
 	if err != nil {
 		if ctx.Err() == nil && !reconnecting {
-			v.setStatus("Screen connection failed: " + err.Error())
+			v.setStatus("Screen connection failed: " + tunnel.RejectionText(err))
 		}
 		return false, err.Error(), false
 	}

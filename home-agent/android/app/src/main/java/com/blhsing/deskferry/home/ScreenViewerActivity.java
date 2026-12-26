@@ -999,13 +999,38 @@ public class ScreenViewerActivity extends Activity {
         if (run != generation || closing || failed != stream) {
             return;
         }
-        boolean rejected = error instanceof ResumableRelayStream.SessionRejectedException
-                && ((ResumableRelayStream.SessionRejectedException) error).terminal();
-        if (rejected || recoveryAttempts == 0) {
-            failFinal("Screen connection failed: " + message(error));
+        ResumableRelayStream.SessionRejectedException rejection =
+                error instanceof ResumableRelayStream.SessionRejectedException
+                        ? (ResumableRelayStream.SessionRejectedException) error : null;
+        if (rejection != null && rejection.retryAfterSeconds > 0) {
+            stream = null;
+            failed.close();
+            phase = Phase.CONNECTING;
+            updateControls();
+            waitThenOpen(run, rejection.reason,
+                    SystemClock.elapsedRealtime() + rejection.retryAfterSeconds * 1000L);
+            return;
+        }
+        if ((rejection != null && rejection.terminal()) || recoveryAttempts == 0) {
+            boolean explained = rejection != null && "service-disabled".equals(rejection.result)
+                    && !rejection.reason.isEmpty();
+            failFinal("Screen connection failed: " + (explained ? rejection.reason : message(error)));
             return;
         }
         recoverScreenSession(run, failed, "Screen reconnect failed", error);
+    }
+
+    /** Counts down the wait the Work PC asked for, then connects again. */
+    private void waitThenOpen(int run, String reason, long at) {
+        if (run != generation || closing || stream != null) return;
+        long left = at - SystemClock.elapsedRealtime();
+        if (left <= 0) {
+            showStatus("Connecting to the Work screen service...", Ui.Tone.WARNING, "Connecting");
+            openStream(run);
+            return;
+        }
+        showStatus(reason + ". Connecting in " + (left + 999) / 1000 + " s...", Ui.Tone.WARNING, "Waiting");
+        mainHandler.postDelayed(() -> waitThenOpen(run, reason, at), Math.min(left, 1000));
     }
 
     private void recoverScreenSession(int run, ResumableRelayStream failedStream, String label, Throwable failure) {

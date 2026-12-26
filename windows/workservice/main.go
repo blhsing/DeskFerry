@@ -1060,7 +1060,13 @@ func serveOfferedSession(parent context.Context, cfg config, agentID string, tar
 		localConn, err = dialer.DialContext(sessionCtx, "tcp", target.Address)
 	}
 	if err != nil {
-		_ = writer.send(parent, tunnel.ControlMessage{Type: tunnel.MessageServiceDisabled, SessionID: offer.SessionID, Reason: "local service unavailable"})
+		reason := "local service unavailable"
+		if target.Interactive {
+			// Say why the screen cannot be shown. Other services keep their
+			// targets to themselves.
+			reason = tunnel.CleanReason(err.Error())
+		}
+		_ = writer.send(parent, tunnel.ControlMessage{Type: tunnel.MessageServiceDisabled, SessionID: offer.SessionID, Reason: reason})
 		log.Printf("session offer local dial failed relay=%s session=%s service=%s target=%s duration=%s error=%v", cfg.RelayAddr, offer.SessionID, target.Service, target.Address, time.Since(started).Round(time.Millisecond), err)
 		return
 	}

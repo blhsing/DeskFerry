@@ -13,6 +13,7 @@ import (
 	"image/png"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"sync"
@@ -514,10 +515,17 @@ func screenReconnectDelay(attempt int) time.Duration {
 // runSession opens one screen session and returns when it ends: whether it
 // was established, why it ended, and whether the Work PC ended it on purpose.
 func (s *macScreenSocket) runSession(ctx context.Context, cfg config, reconnecting bool) (bool, string, bool) {
-	conn, relayAddr, err := dialRelayService(ctx, cfg, tunnel.ServiceScreen)
+	var conn net.Conn
+	var relayAddr string
+	err := tunnel.DialWithRetryAfter(ctx, func() (err error) {
+		conn, relayAddr, err = dialRelayService(ctx, cfg, tunnel.ServiceScreen)
+		return err
+	}, func(text string, seconds int) {
+		s.setPhase("connecting", fmt.Sprintf("%s; connecting in %d s", text, seconds))
+	})
 	if err != nil {
 		if ctx.Err() == nil && !reconnecting {
-			s.setPhase("error", "Screen connection failed: "+err.Error())
+			s.setPhase("error", "Screen connection failed: "+tunnel.RejectionText(err))
 		}
 		return false, err.Error(), false
 	}

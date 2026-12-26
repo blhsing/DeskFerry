@@ -1,5 +1,11 @@
 # Release Notes
 
+## 0.24.4 - 2026-12-26
+
+- The screen viewers (Windows, macOS and Android) now connect by themselves after Remote Desktop closes. The Work PC leaves a session alone for a minute after Remote Desktop disconnects, so opening the viewer right away used to fail with "local service unavailable". The viewer now shows a countdown and connects when the minute is over. This needs 0.24.4 on both the Work PC and the viewer.
+- When the Work PC cannot show its screen, the viewer now shows why, for example that nobody is signed in.
+- The Work service no longer treats the Windows services session as a desktop it could show, which added a misleading "disconnected at an unknown time" to its log.
+
 ## 0.24.3 - 2026-12-26
 
 - Fixed a Windows screen viewer connection failure after Remote Desktop disconnects. The Work agent mistook the console sign-in screen for a new Remote Desktop connection. It can now restore the disconnected desktop after the one-minute wait while still protecting Remote Desktop sign-ins.

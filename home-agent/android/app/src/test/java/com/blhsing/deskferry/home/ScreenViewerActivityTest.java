@@ -16,6 +16,18 @@ public class ScreenViewerActivityTest {
     }
 
     @Test
+    public void rejectionCarriesTheWaitTheWorkPcAskedFor() {
+        ResumableRelayStream.SessionRejectedException wait = new ResumableRelayStream.SessionRejectedException(
+                "service-disabled", "Remote Desktop just closed on the Work PC; retry in 58s");
+        assertEquals(58, wait.retryAfterSeconds);
+        assertEquals("Remote Desktop just closed on the Work PC", wait.reason);
+        ResumableRelayStream.SessionRejectedException refused = new ResumableRelayStream.SessionRejectedException(
+                "service-disabled", "local service unavailable");
+        assertEquals(0, refused.retryAfterSeconds);
+        assertEquals("local service unavailable", refused.reason);
+    }
+
+    @Test
     public void rememberedDisplayWaitsUntilSessionIsLive() {
         // The hello arrives before the session is marked live: the remembered
         // display must not be sent (and dropped) then, only once live.

@@ -19,6 +19,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"deskferry/internal/screenview"
+	"deskferry/internal/tunnel"
 	"deskferry/windows/sharebanner"
 )
 
@@ -220,7 +221,7 @@ func activeInteractiveUserToken() (windows.Token, uint32, error) {
 		if enumerateErr != nil {
 			return 0, 0, fmt.Errorf("enumerate interactive Windows sessions: %w", enumerateErr)
 		}
-		return 0, 0, errors.New("no active interactive Windows session is available")
+		return 0, 0, errors.New("nobody is signed in to Windows on the Work PC")
 	}
 	var failures []error
 	for _, sessionID := range activeCandidates {
@@ -237,9 +238,15 @@ func activeInteractiveUserToken() (windows.Token, uint32, error) {
 		// reattaching it to the console ended the RDP sign-in.
 		if enumerateErr == nil {
 			disconnectedFor, known := sessionDisconnectedFor(sessionID)
-			if reason := reattachBlocked(unsafe.Slice(sessionInfo, int(sessionCount)), consoleSessionID, sessionID, disconnectedFor, known); reason != "" {
+			if reason, wait := reattachBlocked(unsafe.Slice(sessionInfo, int(sessionCount)), consoleSessionID, sessionID, disconnectedFor, known); reason != "" {
 				log.Printf("not reattaching disconnected Windows session=%d: %s", sessionID, reason)
-				failures = append(failures, fmt.Errorf("the Windows session is %s; DeskFerry leaves it alone, so try again once Remote Desktop is closed", reason))
+				if wait > 0 {
+					// The Home app waits this long and connects by itself.
+					// It goes first: only the first line is sent.
+					failures = append([]error{errors.New(tunnel.RetryAfterReason(reason, wait))}, failures...)
+				} else {
+					failures = append(failures, errors.New(reason))
+				}
 				continue
 			}
 		}
@@ -318,8 +325,8 @@ const reattachMinDisconnected = 60 * time.Second
 // reattachBlocked says why a disconnected session must not be reattached to
 // the console, or "": another session is connecting or connected over
 // Remote Desktop, or this one was disconnected too recently (or when is
-// unknown).
-func reattachBlocked(sessions []windows.WTS_SESSION_INFO, consoleSessionID, target uint32, disconnectedFor time.Duration, known bool) string {
+// unknown). When only time stands in the way, wait is how much.
+func reattachBlocked(sessions []windows.WTS_SESSION_INFO, consoleSessionID, target uint32, disconnectedFor time.Duration, known bool) (reason string, wait time.Duration) {
 	for _, session := range sessions {
 		if session.SessionID == target || session.SessionID == 0 || session.SessionID >= 65536 {
 			continue
@@ -331,16 +338,16 @@ func reattachBlocked(sessions []windows.WTS_SESSION_INFO, consoleSessionID, targ
 		}
 		switch session.State {
 		case windows.WTSActive, windows.WTSConnected, windows.WTSConnectQuery, windows.WTSShadow:
-			return fmt.Sprintf("in use over Remote Desktop (session %d is connecting or connected)", session.SessionID)
+			return fmt.Sprintf("the Work PC is in use over Remote Desktop (session %d); close it, then try again", session.SessionID), 0
 		}
 	}
 	if !known {
-		return "disconnected at an unknown time"
+		return "the Work PC's Windows session was disconnected at an unknown time; sign in there or over Remote Desktop", 0
 	}
 	if disconnectedFor < reattachMinDisconnected {
-		return fmt.Sprintf("disconnected only %s ago (a Remote Desktop sign-in may be taking it over)", disconnectedFor.Round(time.Second))
+		return "Remote Desktop just closed on the Work PC", reattachMinDisconnected - disconnectedFor
 	}
-	return ""
+	return "", 0
 }
 
 type wtsInfo struct {
@@ -411,7 +418,8 @@ func orderedDisconnectedSessionIDs(consoleSessionID uint32, sessions []windows.W
 		}
 	}
 	for _, session := range sessions {
-		if session.State == windows.WTSDisconnected && session.SessionID != consoleSessionID {
+		// Session 0 holds Windows services, never a desktop to show.
+		if session.State == windows.WTSDisconnected && session.SessionID != consoleSessionID && session.SessionID != 0 {
 			result = append(result, session.SessionID)
 		}
 	}

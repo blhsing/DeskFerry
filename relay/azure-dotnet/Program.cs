@@ -2278,7 +2278,7 @@ static class RelayDashboard
 
 static class RelayBuildInfo
 {
-    public const string Version = "0.24.3";
+    public const string Version = "0.24.4";
 }
 
 sealed class WaitingAgent
